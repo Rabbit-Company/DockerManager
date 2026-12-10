@@ -73,11 +73,13 @@ function actionForm(stack: Stack, action: string, label: string, csrf: string, t
 export function stackActions(stack: Stack, containers: ContainerSummary[], csrf: string, busy: number | null, locked = false): SafeHtml {
 	if (busy !== null) return html`<a class="button" href="/hosts/${stack.hostId}/stacks/${stack.id}/deploys/${busy}">Running, show output</a>`;
 	if (locked) return html`<span class="muted small">A job of this stack is running.</span>`;
-	if (stack.movedTo !== null) return html`<a class="button primary" href="/stacks/${stack.movedTo}">Open the new copy</a>`;
+	if (stack.movedTo !== null)
+		return html`<a class="button primary" href="/stacks/${stack.movedTo}">Open the new copy</a>
+			${containers.length > 0 ? html`<a class="button danger" href="/hosts/${stack.hostId}/stacks/${stack.id}/remove">Remove old copy</a>` : ""}`;
 	const running = containers.some((c) => c.state === "running");
 	return html`${actionForm(stack, "deploy", "Deploy", csrf, " primary")} ${running ? actionForm(stack, "restart", "Restart", csrf) : ""}
-	${running ? actionForm(stack, "stop", "Stop", csrf) : containers.length > 0 ? actionForm(stack, "start", "Start", csrf) : ""}
-	${!stack.adopted && stack.deployedVersion !== null ? html`<a class="button" href="/hosts/${stack.hostId}/stacks/${stack.id}/transfer">Transfer</a>` : ""}`;
+		${running ? actionForm(stack, "stop", "Stop", csrf) : containers.length > 0 ? actionForm(stack, "start", "Start", csrf) : ""}
+		<a class="button" href="/hosts/${stack.hostId}/stacks/${stack.id}/transfer">Transfer</a>`;
 }
 
 export function stacksTab(view: HostView, stacks: Stack[], csrf: string, updateCounts: Map<number, number | null> = new Map()): SafeHtml {

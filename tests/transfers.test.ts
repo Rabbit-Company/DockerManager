@@ -37,6 +37,9 @@ async function setup(
 		sourceRestartsDuringBackup?: boolean;
 		targetVolumeMismatch?: boolean;
 		targetVolumeExists?: boolean;
+		adopted?: boolean;
+		compose?: string;
+		destinationFailsOn?: "source" | "target";
 	} = {},
 ) {
 	const name = `transfer_${Math.random().toString(36).slice(2, 10)}`;
@@ -49,8 +52,8 @@ async function setup(
 		name,
 		directory: `/tmp/${name}`,
 		file: "compose.yaml",
-		adopted: false,
-		compose: "services:\n  web:\n    image: nginx\n    volumes:\n      - data:/data\nvolumes:\n  data:\n",
+		adopted: options.adopted ?? false,
+		compose: options.compose ?? "services:\n  web:\n    image: nginx\n    volumes:\n      - data:/data\nvolumes:\n  data:\n",
 		env: "TOKEN=example\n",
 		message: null,
 		userId: null,
@@ -58,6 +61,8 @@ async function setup(
 	});
 	const destinationId = await createDestination(`${name}-store`, { kind: "local", path: "/tmp/shared" }, "test-key");
 	const events: string[] = [];
+	const directories: string[] = [];
+	const tested: string[] = [];
 	const states = new Map([
 		[sourceHost.host.id, "running"],
 		[targetHost.host.id, "none"],
@@ -90,12 +95,18 @@ async function setup(
 		request: async (hostId: number, method: string) => {
 			if (method === "backup.items")
 				return hostId === targetHost.host.id && options.targetVolumeMismatch ? [items[0], { ...items[1], id: "volume:unexpected" }] : items;
+			if (method === "backup.test") {
+				const side = hostId === sourceHost.host.id ? "source" : "target";
+				tested.push(side);
+				if (options.destinationFailsOn === side) throw new Error("mount.nfs: access denied by server");
+			}
 			if (method === "backup.volume.check") return { existing: hostId === targetHost.host.id && options.targetVolumeExists ? [`${name}_data`] : [] };
 			return { ok: true, note: "ok" };
 		},
-		runStack: async (hostId: number, params: { action: string }, sink: { end(error: string | null): void }) => {
+		runStack: async (hostId: number, params: { action: string; directory: string | null }, sink: { end(error: string | null): void }) => {
 			const side = hostId === sourceHost.host.id ? "source" : "target";
 			events.push(`${side}:${params.action}`);
+			directories.push(`${side}:${params.action}:${params.directory}`);
 			if (side === "target" && params.action === "deploy" && options.failTargetStart) sink.end("Target health check failed");
 			else if (side === "source" && params.action === "down" && options.failSourceDown) sink.end("Source cleanup failed");
 			else {
@@ -120,7 +131,18 @@ async function setup(
 	} as unknown as Hub;
 	const deployments = new Deployments(hub);
 	const backups = new Backups(hub, deployments);
-	return { backups, deployments, source, sourceHostId: sourceHost.host.id, targetHostId: targetHost.host.id, destinationId, events, states };
+	return {
+		backups,
+		deployments,
+		source,
+		sourceHostId: sourceHost.host.id,
+		targetHostId: targetHost.host.id,
+		destinationId,
+		events,
+		directories,
+		tested,
+		states,
+	};
 }
 
 test("a transfer stops the source, copies volumes and starts the target", async () => {
@@ -131,6 +153,7 @@ test("a transfer stops the source, copies volumes and starts the target", async 
 		(value) => value !== null && value.status !== "running",
 	);
 	expect(move?.status).toBe("ok");
+	expect(move?.keepSource).toBe(false);
 	expect(move?.backupId).toBeNumber();
 	expect(move?.targetStackId).toBeNumber();
 	expect(events).toEqual(["source:stop", "backup.run", "backup.verify", "target:prepare", "backup.restore", "target:deploy", "source:down"]);
@@ -169,7 +192,7 @@ test("after a transfer the backup plan follows the stack and the old copy cannot
 	expect(old.movedTo).toBe(targetId);
 	for (const action of ["deploy", "start", "restart"] as const)
 		await expect(deployments.start(old, action, { id: null, ip: null })).rejects.toThrow("transferred to another host");
-	await expect(backups.move(old, targetHostId, destinationId, { id: null, ip: null })).rejects.toThrow("Deploy a managed stack");
+	await expect(backups.move(old, targetHostId, destinationId, { id: null, ip: null })).rejects.toThrow("Deploy the stack");
 });
 
 test("a failed target start stops the target and restarts the source", async () => {
@@ -277,4 +300,61 @@ test("a backup cannot be deleted during a transfer", async () => {
 	await setMoveBackup(moveId, backupId);
 	await expect(backups.remove((await getBackup(backupId))!, { id: null, ip: null })).rejects.toThrow("being transferred");
 	await finishMove(moveId, "failed", "test complete");
+});
+
+test("an adopted stack transfers as a managed stack and leaves its source folder in place", async () => {
+	const { backups, source, targetHostId, destinationId, events, directories } = await setup({ adopted: true });
+	const id = await backups.move(source, targetHostId, destinationId, { id: null, ip: null });
+	const move = await until(
+		() => getMove(id),
+		(value) => value !== null && value.status !== "running",
+	);
+	expect(move?.status).toBe("ok");
+	expect(events).toEqual(["source:stop", "backup.run", "backup.verify", "target:prepare", "backup.restore", "target:deploy", "source:down"]);
+	expect(directories).toContain(`source:down:${source.directory}`);
+	expect(directories).toContain("target:prepare:null");
+	expect(await getStack(move!.targetStackId!)).toMatchObject({ adopted: false, directory: `/tmp/${source.name}-target`, deployedVersion: 1 });
+	expect((await getStack(source.id))?.movedTo).toBe(move!.targetStackId);
+});
+
+test("a stack that reads files next to its compose file is refused before stopping the source", async () => {
+	const { backups, source, targetHostId, destinationId, events, states } = await setup({
+		adopted: true,
+		compose: "services:\n  web:\n    build: .\n    env_file: app.env\n",
+	});
+	const error = await backups.move(source, targetHostId, destinationId, { id: null, ip: null }).catch((err: Error) => err);
+	expect((error as Error).message).toContain('Service "web" builds from a local folder.');
+	expect((error as Error).message).toContain('Service "web" reads env_file app.env.');
+	expect(events).toEqual([]);
+	expect(states.get(source.hostId)).toBe("running");
+});
+
+test("a transfer can keep the stopped source containers for a manual check", async () => {
+	const { backups, deployments, source, targetHostId, destinationId, events, states } = await setup();
+	const id = await backups.move(source, targetHostId, destinationId, { id: null, ip: null }, true);
+	const move = await until(
+		() => getMove(id),
+		(value) => value !== null && value.status !== "running",
+	);
+	expect(move?.status).toBe("ok");
+	expect(move?.keepSource).toBe(true);
+	expect(events).toEqual(["source:stop", "backup.run", "backup.verify", "target:prepare", "backup.restore", "target:deploy"]);
+	expect(states.get(source.hostId)).toBe("exited");
+	expect(states.get(targetHostId)).toBe("running");
+	expect(move?.output).toContain("Keeping the stopped source containers");
+	const old = (await getStack(source.id))!;
+	expect(old.movedTo).toBe(move!.targetStackId);
+	await expect(deployments.start(old, "start", { id: null, ip: null })).rejects.toThrow("transferred to another host");
+});
+
+test("both hosts must reach the destination before the source is stopped", async () => {
+	for (const side of ["source", "target"] as const) {
+		const { backups, source, targetHostId, destinationId, events, tested, states } = await setup({ destinationFailsOn: side });
+		const error = (await backups.move(source, targetHostId, destinationId, { id: null, ip: null }).catch((err: Error) => err)) as Error;
+		expect(error.message).toContain(`${source.name}-${side} cannot use the backup destination ${source.name}-store`);
+		expect(error.message).toContain("access denied by server");
+		expect(tested.sort()).toEqual(["source", "target"]);
+		expect(events).toEqual([]);
+		expect(states.get(source.hostId)).toBe("running");
+	}
 });

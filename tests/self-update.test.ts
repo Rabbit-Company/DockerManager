@@ -163,8 +163,8 @@ describe("the update button", () => {
 		expect(page(view("0.2.1"))).toContain("cannot update itself yet");
 		expect(page(view("0.2.1"))).not.toContain("/agent/update");
 		expect(page(view("0.0.1", false))).toContain("The agent is offline");
-		// A newer agent than 0.3.0 that is still behind the controller gets the button. This only applies once the controller is past 0.3.0.
-		if (canSelfUpdate("0.3.0") && VERSION !== "0.3.0") expect(page(view("0.3.0"))).toContain(`Update agent to ${VERSION}`);
+		// A 0.3.0 agent can update itself, so a controller newer than it offers the button.
+		expect(page(view("0.3.0"))).toContain(`Update agent to ${VERSION}`);
 		expect(page(view(VERSION))).toContain("Command to update it by hand");
 	});
 });

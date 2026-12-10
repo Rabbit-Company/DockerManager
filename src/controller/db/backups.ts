@@ -62,6 +62,8 @@ export interface StackMove {
 	destinationId: number;
 	backupId: number | null;
 	targetStackId: number | null;
+	/** The stopped source containers are kept instead of removed, so the new copy can be checked first. */
+	keepSource: boolean;
 	status: JobStatus;
 	output: string;
 	startedAt: string;
@@ -354,10 +356,16 @@ export async function backupInUse(backupId: number): Promise<boolean> {
 	return row !== undefined;
 }
 
-export async function createMove(sourceStackId: number, targetHostId: number, destinationId: number, userId: number | null): Promise<number> {
+export async function createMove(
+	sourceStackId: number,
+	targetHostId: number,
+	destinationId: number,
+	userId: number | null,
+	keepSource = false,
+): Promise<number> {
 	const [r] = await sql`
-		INSERT INTO stack_moves (source_stack_id, target_host_id, destination_id, status, user_id)
-		VALUES (${sourceStackId}, ${targetHostId}, ${destinationId}, 'running', ${userId}) RETURNING id`;
+		INSERT INTO stack_moves (source_stack_id, target_host_id, destination_id, status, user_id, keep_source)
+		VALUES (${sourceStackId}, ${targetHostId}, ${destinationId}, 'running', ${userId}, ${keepSource ? 1 : 0}) RETURNING id`;
 	return Number(r.id);
 }
 
@@ -375,7 +383,7 @@ export async function finishMove(id: number, status: Exclude<JobStatus, "running
 
 export async function getMove(id: number): Promise<StackMove | null> {
 	const [r] =
-		await sql`SELECT id, source_stack_id, target_host_id, destination_id, backup_id, target_stack_id, status, output, started_at, finished_at FROM stack_moves WHERE id = ${id}`;
+		await sql`SELECT id, source_stack_id, target_host_id, destination_id, backup_id, target_stack_id, keep_source, status, output, started_at, finished_at FROM stack_moves WHERE id = ${id}`;
 	return r
 		? {
 				id: Number(r.id),
@@ -384,6 +392,7 @@ export async function getMove(id: number): Promise<StackMove | null> {
 				destinationId: Number(r.destination_id),
 				backupId: r.backup_id === null ? null : Number(r.backup_id),
 				targetStackId: r.target_stack_id === null ? null : Number(r.target_stack_id),
+				keepSource: Number(r.keep_source) === 1,
 				status: r.status,
 				output: r.output ?? "",
 				startedAt: iso(r.started_at),

@@ -10,6 +10,7 @@ import postgresFirewall from "./migrations/postgres/0007_firewall.sql" with { ty
 import postgresSessionCsrf from "./migrations/postgres/0008_session_csrf.sql" with { type: "text" };
 import postgresTransfers from "./migrations/postgres/0009_transfers.sql" with { type: "text" };
 import postgresStackMoved from "./migrations/postgres/0010_stack_moved.sql" with { type: "text" };
+import postgresMoveKeepSource from "./migrations/postgres/0011_move_keep_source.sql" with { type: "text" };
 import sqliteInit from "./migrations/sqlite/0001_init.sql" with { type: "text" };
 import sqliteMetrics from "./migrations/sqlite/0002_metrics.sql" with { type: "text" };
 import sqliteStacks from "./migrations/sqlite/0003_stacks.sql" with { type: "text" };
@@ -20,6 +21,7 @@ import sqliteFirewall from "./migrations/sqlite/0007_firewall.sql" with { type: 
 import sqliteSessionCsrf from "./migrations/sqlite/0008_session_csrf.sql" with { type: "text" };
 import sqliteTransfers from "./migrations/sqlite/0009_transfers.sql" with { type: "text" };
 import sqliteStackMoved from "./migrations/sqlite/0010_stack_moved.sql" with { type: "text" };
+import sqliteMoveKeepSource from "./migrations/sqlite/0011_move_keep_source.sql" with { type: "text" };
 
 export interface Migration {
 	name: string;
@@ -45,6 +47,7 @@ export function migrations(): Migration[] {
 		{ name: "0008_session_csrf", statements: statements(isPostgres ? postgresSessionCsrf : sqliteSessionCsrf) },
 		{ name: "0009_transfers", statements: statements(isPostgres ? postgresTransfers : sqliteTransfers) },
 		{ name: "0010_stack_moved", statements: statements(isPostgres ? postgresStackMoved : sqliteStackMoved) },
+		{ name: "0011_move_keep_source", statements: statements(isPostgres ? postgresMoveKeepSource : sqliteMoveKeepSource) },
 	];
 }
 

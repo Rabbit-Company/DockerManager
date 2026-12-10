@@ -177,3 +177,83 @@ export function envChanges(before: string, after: string): { added: string[]; re
 		changed: [...b.keys()].filter((k) => a.has(k) && a.get(k) !== b.get(k)),
 	};
 }
+
+const REMOTE_CONTEXT = /^(https?:\/\/|git@|ssh:\/\/|git:\/\/)/;
+
+function localEnvFile(path: string): boolean {
+	return path !== ".env" && path !== "./.env";
+}
+
+/**
+ * What a compose file reads from the host's disk besides itself and .env:
+ * build folders, env files, extends and include files, config and secret
+ * files, and bind mounts. A stack that uses any of these cannot be copied to
+ * another host from its compose file and .env alone. Returns one reason per
+ * reference, or an empty list when the file is self contained.
+ */
+export function localFileReferences(source: string): string[] {
+	const doc = parseDocument(source, { prettyErrors: false });
+	const root = doc.contents;
+	if (doc.errors.length > 0 || !isMap(root)) return ["The compose file could not be read."];
+	const found: string[] = [];
+	const text = (node: unknown): string | null => {
+		if (typeof node === "string") return node;
+		if (isScalar(node) && typeof node.value === "string") return node.value;
+		return null;
+	};
+	if (root.has("include")) found.push("It includes other compose files.");
+	for (const section of ["configs", "secrets"] as const) {
+		const entries = root.get(section, true);
+		if (!isMap(entries)) continue;
+		for (const pair of entries.items) {
+			if (isMap(pair.value) && pair.value.has("file")) found.push(`${section === "configs" ? "Config" : "Secret"} "${keyOf(pair)}" reads a file.`);
+		}
+	}
+	const services = root.get("services", true);
+	if (!isMap(services)) return found;
+	for (const pair of services.items) {
+		const name = keyOf(pair);
+		const service = pair.value;
+		if (name === null || !isMap(service)) continue;
+		const build = service.get("build", true);
+		if (build !== undefined && build !== null) {
+			const context = isMap(build) ? (text(build.get("context", true)) ?? ".") : text(build);
+			if (context === null || !REMOTE_CONTEXT.test(context)) found.push(`Service "${name}" builds from a local folder.`);
+		}
+		const envFile = service.get("env_file", true);
+		const envFiles = isSeq(envFile) ? envFile.items : envFile === undefined ? [] : [envFile];
+		for (const item of envFiles) {
+			const path = isMap(item) ? text(item.get("path", true)) : text(item);
+			if (path === null || localEnvFile(path)) found.push(path === null ? `Service "${name}" reads an env_file.` : `Service "${name}" reads env_file ${path}.`);
+		}
+		if (service.has("label_file")) found.push(`Service "${name}" reads a label file.`);
+		const extend = service.get("extends", true);
+		if (isMap(extend) && extend.has("file")) found.push(`Service "${name}" extends a service from another file.`);
+		const volumes = service.get("volumes", true);
+		if (isSeq(volumes)) {
+			for (const item of volumes.items) {
+				const bind = isMap(item)
+					? item.get("type") === "bind"
+					: (() => {
+							const value = text(item);
+							if (value === null) return false;
+							const parts = value.split(":");
+							return parts.length > 1 && !namedVolume(parts[0]!);
+						})();
+				if (bind) found.push(`Service "${name}" bind mounts a folder from the host.`);
+			}
+		}
+	}
+	return [...new Set(found)];
+}
+
+/** Services whose restart policy is `always`. Docker starts those again after a reboot even when they were stopped. */
+export function alwaysRestartServices(source: string): string[] {
+	const root = parseDocument(source, { prettyErrors: false }).contents;
+	const services = isMap(root) ? root.get("services", true) : null;
+	if (!isMap(services)) return [];
+	return services.items.flatMap((pair) => {
+		const name = keyOf(pair);
+		return name !== null && isMap(pair.value) && pair.value.get("restart") === "always" ? [name] : [];
+	});
+}

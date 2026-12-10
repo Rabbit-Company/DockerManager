@@ -1,5 +1,5 @@
 export const APP_NAME = "DockerManager";
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 
 /** True when version a is older than b, comparing the numbers of x.y.z and ignoring anything after them. */
 export function isOlderVersion(a: string, b: string): boolean {

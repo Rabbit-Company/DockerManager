@@ -26,7 +26,8 @@ import {
 	type Plan,
 } from "../../db/backups.ts";
 import { getHost, listHosts, type Host } from "../../db/hosts.ts";
-import { getStack, type Stack } from "../../db/stacks.ts";
+import { getStack, getVersion, type Stack } from "../../db/stacks.ts";
+import { alwaysRestartServices, localFileReferences } from "../../../shared/compose.ts";
 import type { Hub } from "../../hub.ts";
 import { describeDestination, formValues, parseDestination } from "../../lib/destinations.ts";
 import { ApiError, notFound } from "../../lib/errors.ts";
@@ -98,12 +99,27 @@ export function backupRoutes(app: Web<AppState>, hub: Hub, backups: Backups): vo
 		const auth = await requireAuth(ctx);
 		if (auth instanceof Response) return auth;
 		const { host, stack } = await loadStack(ctx);
-		if (stack.adopted || stack.deployedVersion === null) throw notFound("This stack cannot be transferred.");
+		let blocked: string[] = [];
+		let alwaysRestart: string[] = [];
+		if (stack.deployedVersion === null) blocked = ["Deploy the stack before transferring it."];
+		else {
+			const version = await getVersion(stack.id, stack.deployedVersion);
+			blocked = version ? localFileReferences(version.compose) : ["The deployed stack version is missing."];
+			alwaysRestart = version ? alwaysRestartServices(version.compose) : [];
+		}
 		const hosts = (await listHosts()).filter((candidate) => candidate.id !== host.id && candidate.enrolled && hub.isOnline(candidate.id));
 		return render(
 			auth,
 			{ title: `Transfer ${stack.name}`, crumbs: stackCrumbs(host, stack), hostId: host.id },
-			movePage({ stack, hosts, destinations: await listDestinations(), moves: await listMoves(stack.id), csrf: auth.session.csrf }),
+			movePage({
+				stack,
+				hosts,
+				destinations: await listDestinations(),
+				moves: await listMoves(stack.id),
+				blocked,
+				alwaysRestart,
+				csrf: auth.session.csrf,
+			}),
 		);
 	});
 
@@ -119,7 +135,8 @@ export function backupRoutes(app: Web<AppState>, hub: Hub, backups: Backups): vo
 		if (!Number.isSafeInteger(targetHostId) || targetHostId <= 0 || !Number.isSafeInteger(destinationId) || destinationId <= 0)
 			throw new ApiError(400, "bad_transfer", "Choose a target host and backup destination.");
 		try {
-			const id = await backups.move(stack, targetHostId, destinationId, { id: auth.user.id, ip: clientIp(ctx) });
+			const keepSource = field(form, "after") === "keep";
+			const id = await backups.move(stack, targetHostId, destinationId, { id: auth.user.id, ip: clientIp(ctx) }, keepSource);
 			return redirect(`${base}/transfers/${id}`);
 		} catch (err) {
 			return failed(auth, err, `${base}/transfer`);
@@ -424,7 +441,7 @@ export function backupRoutes(app: Web<AppState>, hub: Hub, backups: Backups): vo
 		const auth = await requireAuth(ctx);
 		if (auth instanceof Response) return auth;
 		const { host, stack, backup } = await loadBackup(ctx);
-		if (backup.status !== "ok" || backup.deletedAt || backup.mode !== "stop" || backup.stackVersion === null || stack.adopted)
+		if (backup.status !== "ok" || backup.deletedAt || backup.mode !== "stop" || backup.stackVersion === null)
 			throw notFound("This backup cannot be transferred.");
 		const hosts = (await listHosts()).filter((candidate) => candidate.id !== host.id && candidate.enrolled && hub.isOnline(candidate.id));
 		return render(

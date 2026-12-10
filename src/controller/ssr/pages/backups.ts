@@ -423,7 +423,7 @@ export function backupPage(input: {
 			usable
 				? html`<div class="actions">
 						<a class="button primary" href="${base}/restore">Restore</a>
-						${backup.mode === "stop" && backup.stackVersion !== null && !stack.adopted ? html`<a class="button" href="${base}/transfer">Transfer to host</a>` : ""}
+						${backup.mode === "stop" && backup.stackVersion !== null ? html`<a class="button" href="${base}/transfer">Transfer to host</a>` : ""}
 						<form method="post" action="${base}/verify" class="inline">
 							<input type="hidden" name="_csrf" value="${input.csrf}" /><button class="button" type="submit">Verify</button>
 						</form>
@@ -548,17 +548,41 @@ export function transferRunPage(input: {
 		${jobOutputPanel({ key: `transfer:${transfer.id}`, output: input.live?.output ?? transfer.output, total: input.live?.total ?? transfer.output.length, running: transfer.status === "running", back: { href: base, label: "Back to backup" } })}`;
 }
 
-export function movePage(input: { stack: Stack; hosts: Host[]; destinations: Destination[]; moves: StackMove[]; csrf: string }): SafeHtml {
+export function movePage(input: {
+	stack: Stack;
+	hosts: Host[];
+	destinations: Destination[];
+	moves: StackMove[];
+	blocked?: string[];
+	/** Services with restart: always, which Docker starts again after a reboot even when stopped. */
+	alwaysRestart?: string[];
+	csrf: string;
+}): SafeHtml {
 	const base = `/hosts/${input.stack.hostId}/stacks/${input.stack.id}`;
+	const blocked = input.blocked ?? [];
 	return html`<section class="panel narrow stack">
+			${
+				blocked.length > 0
+					? html`<div class="flash flash-error" role="alert">
+							<strong>This stack cannot be transferred yet.</strong>
+							<ul>
+								${blocked.map((reason) => html`<li>${reason}</li>`)}
+							</ul>
+							<span class="small"
+								>Only the compose file and .env are copied to the new host. Move the data into named volumes or remove the reference first.</span
+							>
+						</div>`
+					: ""
+			}
 			<h2>How it works</h2>
 			<p>
-				DockerManager checks the target, stops the source stack, makes a fresh encrypted backup, restores it on the target, then starts the target and checks
-				its health.
+				DockerManager checks the target and that both hosts can reach the destination, stops the source stack, makes a fresh encrypted backup, restores it on
+				the target, then starts the target and checks its health.
 			</p>
 			<p class="muted">
-				After the target starts, DockerManager removes the stopped source containers but keeps their volumes and stack files, and the backup plan moves to the
-				new host. If a step fails, it stops any target containers and restarts the source. The backup remains available for recovery.
+				After the target starts, DockerManager removes the stopped source containers, or keeps them stopped if you choose so below. Their volumes and stack
+				files always stay, and the backup plan moves to the new host. If a step fails, it stops any target containers and restarts the source. The backup
+				remains available for recovery.
 			</p>
 			<p class="muted">
 				Named volumes include database files. The source containers are stopped before they are copied. Database dumps are not needed for this transfer.
@@ -578,15 +602,41 @@ export function movePage(input: { stack: Stack; hosts: Host[]; destinations: Des
 					</select>
 					<small>Both hosts must be able to reach this S3 bucket or shared folder.</small>
 				</label>
+				<fieldset class="kinds">
+					<legend>When the new copy is running</legend>
+					<label class="kind-option"
+						><input type="radio" name="after" value="remove" checked /><span
+							><strong>Remove the old containers</strong><small>Their volumes and files on the old host stay.</small></span
+						></label
+					>
+					<label class="kind-option"
+						><input type="radio" name="after" value="keep" /><span
+							><strong>Keep the old containers stopped</strong
+							><small>Check the new copy first, then remove the old stack with "Take it down first" checked.</small></span
+						></label
+					>
+					${
+						(input.alwaysRestart ?? []).length > 0
+							? html`<p class="flash flash-info small">
+									${(input.alwaysRestart ?? []).join(", ")} ${(input.alwaysRestart ?? []).length === 1 ? "uses" : "use"} <code>restart: always</code>. Docker
+									starts such containers again when the old host reboots or Docker restarts, even when stopped. If you keep them, remove the old stack soon or
+									two copies may run.
+								</p>`
+							: ""
+					}
+				</fieldset>
 				<div class="actions">
-					<button class="button primary" type="submit" ${input.hosts.length === 0 || input.destinations.length === 0 ? "disabled" : ""}>
+					<button class="button primary" type="submit" ${input.hosts.length === 0 || input.destinations.length === 0 || blocked.length > 0 ? "disabled" : ""}>
 						Stop source and transfer
 					</button>
 				</div>
 			</form>
 			${input.hosts.length === 0 ? html`<p class="muted">Connect another host before transferring.</p>` : ""}
 			${input.destinations.length === 0 ? html`<p class="muted">Add a shared backup destination before transferring.</p>` : ""}
-			<p class="muted small">Stacks with bind mounted folders cannot be transferred.</p>
+			<p class="muted small">
+				Stacks with bind mounted folders, local builds or other files next to the compose file cannot be transferred. Adopted stacks can, and their folder on
+				the source host is left as it is.
+			</p>
 		</section>
 		${
 			input.moves.length > 0
@@ -612,7 +662,19 @@ export function moveRunPage(input: { stack: Stack; move: StackMove; target: Host
 				<span>Target stack</span>${move.targetStackId ? html`<a href="/hosts/${move.targetHostId}/stacks/${move.targetStackId}">Open stack</a>` : "waiting"}
 			</div>
 		</section>
-		${move.status === "ok" ? html`<p class="muted">The target is running. Source containers were removed, while their volumes and files remain. Check the application and update any DNS or reverse proxy routes.</p>` : ""}
+		${
+			move.status === "ok"
+				? move.keepSource
+					? html`<p class="muted">
+							The target is running. The old containers are stopped and kept. Check the application and update any DNS or reverse proxy routes, then
+							<a href="/hosts/${stack.hostId}/stacks/${stack.id}/remove">remove the old stack</a>.
+						</p>`
+					: html`<p class="muted">
+							The target is running. Source containers were removed, while their volumes and files remain. Check the application and update any DNS or reverse
+							proxy routes.
+						</p>`
+				: ""
+		}
 		${move.status === "interrupted" ? html`<p class="muted">The controller stopped during transfer. Check both hosts before starting either stack.</p>` : ""}
 		${jobOutputPanel({ key: `move:${move.id}`, output: input.live?.output ?? move.output, total: input.live?.total ?? move.output.length, running: move.status === "running", back: { href: `/hosts/${stack.hostId}/stacks/${stack.id}`, label: "Back to stack" } })}`;
 }

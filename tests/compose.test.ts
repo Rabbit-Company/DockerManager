@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { checkCompose, checkStackName, COMPOSE_TEMPLATE, envChanges, hasErrors, parseEnv } from "../src/shared/compose.ts";
+import {
+	checkCompose,
+	checkStackName,
+	COMPOSE_TEMPLATE,
+	envChanges,
+	hasErrors,
+	localFileReferences,
+	parseEnv,
+	alwaysRestartServices,
+} from "../src/shared/compose.ts";
 import { diffLines, hunks } from "../src/shared/diff.ts";
 
 const messages = (source: string) => checkCompose(source).map((i) => `${i.severity}:${i.line}:${i.message}`);
@@ -83,4 +92,77 @@ test("line diffs and hunks", () => {
 	expect(parts).toHaveLength(1);
 	expect(parts[0]!.lines.map((l) => l.text)).toEqual(["8", "9", "10", "ten", "11", "12"]);
 	expect(hunks(diffLines(long, long))).toEqual([]);
+});
+
+test("a compose file with images, named volumes and .env is self contained", () => {
+	const source = [
+		"services:",
+		"  pulse:",
+		"    image: example/pulse:latest",
+		"    env_file: .env",
+		"    environment:",
+		"      - TOKEN=${TOKEN}",
+		"    volumes:",
+		"      - data:/data",
+		"      - /cache",
+		"      - type: volume",
+		"        source: data",
+		"        target: /more",
+		"  remote:",
+		"    build: https://github.com/example/app.git#main",
+		"volumes:",
+		"  data:",
+		"",
+	].join("\n");
+	expect(localFileReferences(source)).toEqual([]);
+});
+
+test("files read from next to the compose file are listed", () => {
+	const source = [
+		"include:",
+		"  - other.yaml",
+		"services:",
+		"  app:",
+		"    build:",
+		"      context: ./app",
+		"    env_file:",
+		"      - path: ./.env",
+		"      - path: ./secrets.env",
+		"        required: false",
+		"    label_file: labels",
+		"    extends:",
+		"      file: base.yaml",
+		"      service: base",
+		"    volumes:",
+		"      - ./config:/config",
+		"      - ${DATA_DIR}:/data",
+		"      - type: bind",
+		"        source: /srv",
+		"        target: /srv",
+		"configs:",
+		"  site:",
+		"    file: ./site.conf",
+		"  inline:",
+		"    content: hello",
+		"secrets:",
+		"  key:",
+		"    file: key.txt",
+		"",
+	].join("\n");
+	expect(localFileReferences(source)).toEqual([
+		"It includes other compose files.",
+		'Config "site" reads a file.',
+		'Secret "key" reads a file.',
+		'Service "app" builds from a local folder.',
+		'Service "app" reads env_file ./secrets.env.',
+		'Service "app" reads a label file.',
+		'Service "app" extends a service from another file.',
+		'Service "app" bind mounts a folder from the host.',
+	]);
+});
+
+test("services that Docker restarts after a reboot even when stopped are listed", () => {
+	const source = "services:\n  a:\n    image: x\n    restart: always\n  b:\n    image: x\n    restart: unless-stopped\n  c:\n    image: x\n";
+	expect(alwaysRestartServices(source)).toEqual(["a"]);
+	expect(alwaysRestartServices("not: [valid")).toEqual([]);
 });

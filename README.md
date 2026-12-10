@@ -75,9 +75,8 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 
 ## Roadmap
 
-- Web terminal into containers
 - Roles for operators and read only viewers
-- Transfers of adopted stacks and stacks with bind mounted folders
+- Transfers of stacks with bind mounted folders
 
 ## Requirements
 
@@ -151,7 +150,7 @@ Update the controller first, then the agents. An agent older than the controller
 
 Back up `/var/lib/dockermanager`, or the `data` volume with Docker, before you update. Database changes run on their own when the new version starts.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.3.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.4.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -260,11 +259,11 @@ Each backup is a full copy. That keeps restores simple and independent of other 
 
 ## Transfer between hosts
 
-Open a managed stack and choose **Transfer**. Pick another online host and a backup destination both hosts can reach. DockerManager checks the target, stops the source, backs up the stack files and named volumes, verifies and restores them on the target, then starts the target and waits for its healthchecks. It then removes the stopped source containers without removing their volumes or stack files. This prevents a restart policy from starting the old copy after a host reboot. If a step fails, DockerManager stops the target and tries to restart the source. The backup is kept either way.
+Open a stack and choose **Transfer**. Pick another online host and a backup destination both hosts can reach. DockerManager checks the target and that both hosts can reach the destination, stops the source, backs up the stack files and named volumes, verifies and restores them on the target, then starts the target and waits for its healthchecks. It then removes the stopped source containers without removing their volumes or stack files. This prevents a restart policy from starting the old copy after a host reboot. To check the new copy before anything is removed, choose **Keep the old containers stopped**. Remove the old stack later with **Take it down first** checked. Services with `restart: always` start again when the old host reboots, even when stopped, so the Transfer page warns about them. If a step fails, DockerManager stops the target and tries to restart the source. The backup is kept either way.
 
 After a successful transfer the backup plan belongs to the stack on the new host, so scheduled backups follow the data, and the update settings of each service are copied. The old stack stays listed with a link to the new copy. Deploying, starting or restarting it is refused, so two copies never run at once. Remove it when the old volumes are no longer needed.
 
-Database files in a named volume are included while the database container is stopped. A database stored only in a container's writable layer is not transferable this way. The transfer checks that recognized database containers have a named volume at their usual data path and that the target mounts the same named volumes. Databases with a custom data path need a manual check. Stacks with bind mounted folders, adopted stacks and transfers between Docker and Podman cannot be transferred. If the controller stops during a transfer, check both hosts before starting either stack.
+Database files in a named volume are included while the database container is stopped. A database stored only in a container's writable layer is not transferable this way. The transfer checks that recognized database containers have a named volume at their usual data path and that the target mounts the same named volumes. Databases with a custom data path need a manual check. Only the compose file and `.env` are copied, so stacks that read other files from the host cannot be transferred: bind mounted folders, local builds, `env_file` entries other than `.env`, `include`, `extends` from another file, and file based configs and secrets. The Transfer page lists what blocks a stack. Adopted stacks can be transferred. They become managed stacks on the new host, and their folder on the old host is left as it is. Transfers between Docker and Podman are not supported. If the controller stops during a transfer, check both hosts before starting either stack.
 
 ## Alerts
 

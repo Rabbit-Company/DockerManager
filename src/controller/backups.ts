@@ -1,4 +1,5 @@
 import type { BackupItem, BackupMode, BackupResult, ContainerSummary, Methods } from "../shared/protocol.ts";
+import { localFileReferences } from "../shared/compose.ts";
 import { audit } from "./db/audit.ts";
 import {
 	backupInUse,
@@ -72,6 +73,12 @@ function stamp(d: Date): string {
 
 const plain = (value: string) => value.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 60) || "x";
 
+/** Refuses a compose file that reads files other than itself and .env, because only those two reach the new host. */
+function checkSelfContained(compose: string): void {
+	const references = localFileReferences(compose);
+	if (references.length > 0) throw new ApiError(409, "local_files", `Only the compose file and .env are copied to the new host. ${references.join(" ")}`);
+}
+
 export class Backups {
 	readonly jobs: LiveJobs;
 	/** Called after every backup, for alerts. */
@@ -136,11 +143,16 @@ export class Backups {
 		await done;
 	}
 
-	async move(source: Stack, targetHostId: number, destinationId: number, user: User): Promise<number> {
+	/**
+	 * Moves a stack to another host. The source is stopped first and, once the
+	 * target is healthy, its containers are removed unless `keepSource` asks to
+	 * leave them stopped for a manual check. Volumes and files always stay.
+	 */
+	async move(source: Stack, targetHostId: number, destinationId: number, user: User, keepSource = false): Promise<number> {
 		const targetHost = await getHost(targetHostId);
 		const destination = await getDestination(destinationId);
 		if (!targetHost || !targetHost.enrolled || !destination) throw new ApiError(404, "not_found", "The target host or destination is missing.");
-		if (source.adopted || source.deployedVersion === null) throw new ApiError(409, "unsupported", "Deploy a managed stack before transferring it.");
+		if (source.deployedVersion === null) throw new ApiError(409, "unsupported", "Deploy the stack before transferring it.");
 		if (source.hostId === targetHostId) throw new ApiError(400, "same_host", "Choose another host.");
 		if (!this.hub.isOnline(source.hostId) || !this.hub.isOnline(targetHostId)) throw new ApiError(409, "offline", "Both hosts must be online.");
 		const lockKey = `move:${randomToken(12)}`;
@@ -178,9 +190,23 @@ export class Backups {
 			this.checkDatabaseVolumes(available, sourceContainers);
 			const saved = await getVersion(source.id, source.deployedVersion);
 			if (!saved) throw new ApiError(404, "not_found", "The deployed stack version is missing.");
+			checkSelfContained(saved.compose);
 			version = saved;
-			await this.hub.request(targetHostId, "backup.test", { destination: destination.config }, 60_000);
-			moveId = await createMove(source.id, targetHostId, destinationId, user.id);
+			// The source writes the backup after it is stopped, so a destination it cannot reach would only cost downtime.
+			const sourceHost = await getHost(source.hostId);
+			await Promise.all(
+				[
+					{ id: source.hostId, name: sourceHost?.name ?? "The source host" },
+					{ id: targetHostId, name: targetHost.name },
+				].map(async (host) => {
+					try {
+						await this.hub.request(host.id, "backup.test", { destination: destination.config }, 60_000);
+					} catch (err) {
+						throw new ApiError(409, "destination", `${host.name} cannot use the backup destination ${destination.name}: ${(err as Error).message}`);
+					}
+				}),
+			);
+			moveId = await createMove(source.id, targetHostId, destinationId, user.id, keepSource);
 		} catch (err) {
 			this.deployments.unlock(source.id, lockKey);
 			throw err;
@@ -235,12 +261,15 @@ export class Backups {
 				await this.hub.request(source.hostId, "snapshot.refresh", {});
 				if (this.hub.snapshot(source.hostId)?.containers.some((container) => container.project === source.name && container.state === "running"))
 					throw new Error("A source container restarted during transfer. The target will be stopped.");
-				job.append("Removing the stopped source containers while keeping their volumes\n");
-				await this.stackJob(
-					source.hostId,
-					{ name: source.name, directory: source.directory, file: source.file, compose: "", env: "", action: "down" },
-					job.append,
-				);
+				if (keepSource) job.append("Keeping the stopped source containers, as asked. Remove the old stack when the new copy works.\n");
+				else {
+					job.append("Removing the stopped source containers while keeping their volumes\n");
+					await this.stackJob(
+						source.hostId,
+						{ name: source.name, directory: source.directory, file: source.file, compose: "", env: "", action: "down" },
+						job.append,
+					);
+				}
 				await setDeployed(source.id, null);
 				await setMovedTo(source.id, targetStackId);
 				const handed = await handOverStack(source.id, targetStackId);
@@ -249,7 +278,11 @@ export class Backups {
 						? "The backup plan and update settings now belong to the stack on the new host.\n"
 						: "The update settings were copied. This stack had no backup plan, so set one up on the new host.\n",
 				);
-				job.append("Transfer complete. The source volumes and stack files remain available, and the old copy cannot be started by accident.\n");
+				job.append(
+					keepSource
+						? "Transfer complete. The old copy is stopped and cannot be started from here. Remove it with Take it down first when the new copy works.\n"
+						: "Transfer complete. The source volumes and stack files remain available, and the old copy cannot be started by accident.\n",
+				);
 				await finishMove(moveId, "ok", job.output());
 				await audit({ userId: user.id, hostId: targetHostId, action: "stack.move", target: source.name, ok: true, ip: user.ip });
 				job.finish(true);
@@ -447,7 +480,6 @@ export class Backups {
 		const destination = await getDestination(backup.destinationId);
 		if (!source || !targetHost || !targetHost.enrolled || !destination)
 			throw new ApiError(404, "not_found", "The stack, target host or destination is missing.");
-		if (source.adopted) throw new ApiError(409, "unsupported", "Adopted stacks cannot be transferred.");
 		if (source.hostId === targetHostId) throw new ApiError(400, "same_host", "Choose another host.");
 		if (!this.hub.isOnline(source.hostId) || !this.hub.isOnline(targetHostId)) throw new ApiError(409, "offline", "Both hosts must be online.");
 		if (source.deployedVersion !== backup.stackVersion)
@@ -478,6 +510,7 @@ export class Backups {
 		if (backup.items.some((item) => item.warning)) throw new ApiError(409, "incomplete", "This backup contains files that changed while being read.");
 		const version = await getVersion(source.id, backup.stackVersion);
 		if (!version) throw new ApiError(404, "not_found", "The stack version saved with this backup is missing.");
+		checkSelfContained(version.compose);
 		await this.checkTargetVolumes(targetHostId, backup.items);
 		const transferId = await createTransfer(backup.id, targetHostId, user.id);
 		const key = `transfer:${transferId}`;
