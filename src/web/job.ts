@@ -46,6 +46,8 @@ export function jobOutput(): { message(m: JobMessage): void; opened(): void } | 
 		message(m) {
 			if (m.job !== key) return;
 			if (m.type === "job.end") {
+				// The result, links and buttons around the output are drawn by the server, so show them as they are now.
+				if (running) setTimeout(() => location.reload(), 500);
 				running = false;
 				return;
 			}
