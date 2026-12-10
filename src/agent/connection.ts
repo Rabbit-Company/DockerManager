@@ -8,7 +8,12 @@ import {
 	type Methods,
 	type MetricsSample,
 	type StorageReport,
+	type SystemReport,
 } from "../shared/protocol.ts";
+import type { SystemPackages } from "./system.ts";
+import { openExecConsole, type ConsoleHandle } from "./console.ts";
+import { selfUpdate, type SelfUpdateInput } from "./self-update.ts";
+import { consoleSize } from "../shared/protocol.ts";
 import { isContainerRef } from "../shared/validate.ts";
 import { VERSION } from "../shared/version.ts";
 import { RuntimeError, type RuntimeClient } from "./docker.ts";
@@ -29,6 +34,22 @@ const LOG_FLUSH_MS = 100;
 const MAX_LOG_STREAMS = 20;
 const REPLAY_BATCH = 360;
 const STREAM_ID = /^[a-zA-Z0-9_-]{8,64}$/;
+const MAX_CONSOLES = 10;
+/** A console nobody typed in for this long is closed. */
+const CONSOLE_IDLE_MS = 30 * 60_000;
+const CONSOLE_FLUSH_MS = 8;
+
+/**
+ * Deploys, backups, restores and upgrades running in this process. They outlive
+ * the session that started them, so the count is kept for the whole process.
+ */
+let runningJobs = 0;
+
+interface OpenConsole {
+	handle: ConsoleHandle | null;
+	idle: ReturnType<typeof setTimeout> | null;
+	closed: boolean;
+}
 
 /** The agent runs only rules it can parse itself, so a policy is checked again here instead of trusted as sent. */
 function checkPolicyShape(raw: unknown): FirewallPolicy | null {
@@ -90,11 +111,18 @@ export function agentSocketUrl(controller: string, hostId: number): string {
 export class AgentSession {
 	private ws: WebSocket | null = null;
 	private readonly logs = new Map<string, AbortController>();
+	private readonly consoles = new Map<string, OpenConsole>();
 	private events: AbortController | null = null;
 	private timers: ReturnType<typeof setInterval>[] = [];
 	private snapshotTimer: ReturnType<typeof setTimeout> | null = null;
 	private lastPong = Date.now();
 	private ready = false;
+
+	/** Opens a shell in a container. Replaceable for tests. */
+	openConsole: typeof openExecConsole = openExecConsole;
+	/** Replaces this binary. Replaceable for tests. */
+	selfUpdate: (input: SelfUpdateInput) => Promise<{ version: string }> = (input) => selfUpdate(input);
+	consoleIdleMs = CONSOLE_IDLE_MS;
 
 	constructor(
 		private readonly state: AgentState,
@@ -105,6 +133,7 @@ export class AgentSession {
 		private readonly firewall: Firewall | null = null,
 		private readonly listeners: () => Promise<Listener[]> = () => readListeners(),
 		private readonly lastStorage: () => StorageReport | null = () => null,
+		private readonly system: SystemPackages | null = null,
 	) {}
 
 	/** Tells the controller when the firewall changed on its own, such as a revert. */
@@ -130,6 +159,15 @@ export class AgentSession {
 
 	offerStorage(storage: StorageReport): void {
 		if (this.ready) this.send({ type: "storage", storage });
+	}
+
+	offerSystem(system: SystemReport): void {
+		if (this.ready) this.send({ type: "system", system });
+	}
+
+	private requireSystem(): SystemPackages {
+		if (!this.system) throw new Error("This agent does not manage system packages.");
+		return this.system;
 	}
 
 	run(): Promise<void> {
@@ -168,6 +206,7 @@ export class AgentSession {
 			}
 			const storage = this.lastStorage();
 			if (storage) this.send({ type: "storage", storage });
+			if (this.system?.last) this.send({ type: "system", system: this.system.last });
 			this.ready = true;
 		} catch (err) {
 			this.log.error(`Could not read the container runtime: ${(err as Error).message}`);
@@ -228,6 +267,17 @@ export class AgentSession {
 			this.lastPong = Date.now();
 			return;
 		}
+		if (message.type === "stream.input") {
+			const open = this.consoles.get(message.stream);
+			if (!open?.handle) return;
+			open.handle.write(message.data);
+			this.touchConsole(message.stream);
+			return;
+		}
+		if (message.type === "stream.resize") {
+			void this.consoles.get(message.stream)?.handle?.resize(message.cols, message.rows);
+			return;
+		}
 		if (message.type !== "req") return;
 		try {
 			const result = await this.handle(message.method, message.params);
@@ -258,6 +308,23 @@ export class AgentSession {
 			case "logs.close":
 				this.logs.get(String(params.stream ?? ""))?.abort();
 				return { ok: true };
+			case "console.open": {
+				const size = consoleSize(params.cols, params.rows);
+				if (!size) throw new Error("Bad terminal size.");
+				await this.startConsole(streamId(params.stream), ref(params.id), size);
+				return { ok: true };
+			}
+			case "console.close":
+				this.closeConsole(String(params.stream ?? ""), null);
+				return { ok: true };
+			case "agent.update": {
+				if (runningJobs > 0 || (await this.system?.upgrading()))
+					throw new Error("A deploy, backup, restore or system upgrade runs on this host. Update the agent when it is done.");
+				const sha256 = typeof params.sha256 === "object" && params.sha256 !== null ? (params.sha256 as Record<string, string>) : {};
+				const result = await this.selfUpdate({ controller: this.state.controller, version: String(params.version ?? ""), sha256 });
+				this.log.info(`Updated to ${result.version}, restarting`);
+				return result;
+			}
 			case "snapshot.refresh":
 				await this.sendSnapshot();
 				return { ok: true };
@@ -351,6 +418,27 @@ export class AgentSession {
 			case "firewall.disable":
 				await this.requireFirewall().disable();
 				return { ok: true };
+			case "system.check": {
+				const report = await this.requireSystem().check(params.refresh === true);
+				this.send({ type: "system", system: report });
+				return report;
+			}
+			case "system.upgrade": {
+				const stream = streamId(params.stream);
+				const system = this.requireSystem();
+				if (await system.upgrading()) throw new Error("An upgrade already runs on this host.");
+				this.pipe(
+					stream,
+					(push) => system.upgrade(push),
+					() => {
+						if (system.last) this.send({ type: "system", system: system.last });
+					},
+				);
+				return { ok: true };
+			}
+			case "system.reboot":
+				await this.requireSystem().reboot();
+				return { ok: true };
 			case "stack.run":
 				return this.runStack(String(params.stream ?? ""), {
 					...stackFiles(params),
@@ -384,7 +472,8 @@ export class AgentSession {
 	}
 
 	/** Sends a task's output in batches, then a stream.end with its error if it failed. */
-	private pipe(stream: string, task: (push: (text: string) => void) => Promise<unknown>, onDone?: () => void): void {
+	private pipe(stream: string, task: (push: (text: string) => void) => Promise<unknown>, onDone?: () => void, job = true): void {
+		if (job) runningJobs++;
 		let pending = "";
 		const flush = () => {
 			if (pending.length === 0) return;
@@ -401,6 +490,7 @@ export class AgentSession {
 				(err: Error) => ({ error: err.message }),
 			)
 			.then((end) => {
+				if (job) runningJobs--;
 				clearInterval(timer);
 				flush();
 				onDone?.();
@@ -418,8 +508,73 @@ export class AgentSession {
 			stream,
 			(push) => this.runtime.followLogs(id, lines, controller.signal, push),
 			() => this.logs.delete(stream),
+			false,
 		);
 		return { ok: true };
+	}
+
+	private async startConsole(stream: string, container: string, size: { cols: number; rows: number }): Promise<void> {
+		if (this.consoles.has(stream)) throw new Error("This console is already open.");
+		if (this.consoles.size >= MAX_CONSOLES) throw new Error(`At most ${MAX_CONSOLES} consoles can be open on one host.`);
+		const open: OpenConsole = { handle: null, idle: null, closed: false };
+		this.consoles.set(stream, open);
+		let pending = "";
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const flush = () => {
+			timer = null;
+			if (pending.length === 0) return;
+			this.send({ type: "stream", stream, data: pending });
+			pending = "";
+		};
+		try {
+			open.handle = await this.openConsole(
+				this.runtime,
+				container,
+				size,
+				(text) => {
+					pending += text;
+					if (pending.length > 32_000) {
+						if (timer) clearTimeout(timer);
+						flush();
+					} else if (!timer) timer = setTimeout(flush, CONSOLE_FLUSH_MS);
+				},
+				(error) => {
+					if (timer) clearTimeout(timer);
+					flush();
+					this.endConsole(stream, error);
+				},
+			);
+		} catch (err) {
+			this.consoles.delete(stream);
+			throw err;
+		}
+		if (open.closed) open.handle.close();
+		else this.touchConsole(stream);
+	}
+
+	private touchConsole(stream: string): void {
+		const open = this.consoles.get(stream);
+		if (!open) return;
+		if (open.idle) clearTimeout(open.idle);
+		open.idle = setTimeout(() => this.closeConsole(stream, "The console was closed after 30 minutes without input."), this.consoleIdleMs);
+	}
+
+	/** Ends the shell. The end message follows when its connection is closed. */
+	private closeConsole(stream: string, reason: string | null): void {
+		const open = this.consoles.get(stream);
+		if (!open || open.closed) return;
+		open.closed = true;
+		if (open.idle) clearTimeout(open.idle);
+		if (reason) this.send({ type: "stream", stream, data: `\r\n[${reason}]\r\n` });
+		open.handle?.close();
+	}
+
+	private endConsole(stream: string, error: string | null): void {
+		const open = this.consoles.get(stream);
+		if (!open) return;
+		if (open.idle) clearTimeout(open.idle);
+		this.consoles.delete(stream);
+		this.send({ type: "stream.end", stream, ...(error ? { error } : {}) });
 	}
 
 	/** Starts a compose run. It keeps going if the connection drops, only its output is lost then. */
@@ -443,6 +598,12 @@ export class AgentSession {
 		this.events?.abort();
 		for (const controller of this.logs.values()) controller.abort();
 		this.logs.clear();
+		for (const [stream, open] of this.consoles) {
+			if (open.idle) clearTimeout(open.idle);
+			open.closed = true;
+			open.handle?.close();
+			this.consoles.delete(stream);
+		}
 		this.ws = null;
 	}
 

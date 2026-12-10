@@ -10,6 +10,9 @@ import { dirname, join } from "node:path";
 import { defaultStacksDir, StackService } from "./stacks.ts";
 import { enroll, readState, statePath, writeState } from "./state.ts";
 import { StorageMonitor } from "./storage.ts";
+import { SystemPackages } from "./system.ts";
+
+const SYSTEM_CHECK_MS = 6 * 3_600_000;
 
 const log: Logger = {
 	info: (m) => console.log(`[agent] ${m}`),
@@ -85,6 +88,14 @@ async function run(): Promise<void> {
 	};
 	await firewall.start().catch((err: Error) => log.error(`Restoring the firewall failed: ${err.message}`));
 	setInterval(() => void firewall.ensure().catch(() => {}), 60_000);
+	const system = new SystemPackages();
+	const checkSystem = () =>
+		void system
+			.check(false)
+			.then((report) => session?.offerSystem(report))
+			.catch((err: Error) => log.warn(`Package check failed: ${err.message}`));
+	setTimeout(checkSystem, 20_000);
+	setInterval(checkSystem, SYSTEM_CHECK_MS);
 	const stop = () => {
 		stopping = true;
 		collector.stop();
@@ -97,7 +108,7 @@ async function run(): Promise<void> {
 
 	for (let attempt = 0; !stopping;) {
 		const started = Date.now();
-		session = new AgentSession(state, runtime, log, { buffer, lastDisk: () => collector.lastDisk }, stacks, firewall, undefined, () => storage.last);
+		session = new AgentSession(state, runtime, log, { buffer, lastDisk: () => collector.lastDisk }, stacks, firewall, undefined, () => storage.last, system);
 		await session.run();
 		if (stopping) break;
 		attempt = Date.now() - started > 60_000 ? 0 : attempt + 1;

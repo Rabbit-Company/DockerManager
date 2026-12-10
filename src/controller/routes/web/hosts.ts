@@ -9,6 +9,8 @@ import { listAllStacks, listStacks, type Stack } from "../../db/stacks.ts";
 import { countUpdates } from "../../ssr/pages/updates.ts";
 import type { Updates } from "../../updates.ts";
 import type { FirewallManager } from "../../firewall.ts";
+import type { SystemUpdates } from "../../system.ts";
+import { systemBody } from "./system.ts";
 import { firewallBody } from "./firewall.ts";
 import { stacksTab } from "../../ssr/pages/stacks.ts";
 import { createHost, deleteHost, getHost, listHosts, renameHost, renewJoinToken, type Host } from "../../db/hosts.ts";
@@ -25,11 +27,17 @@ import {
 	joinPage,
 	newHostPage,
 	overviewPage,
+	consolePage,
 	removeContainerPage,
 	removeHostPage,
 } from "../../ssr/pages/hosts.ts";
 import type { AppContext, AppState } from "../../types.ts";
 import { flash, hostView, intParam, popFlash, requireAuth, treeHosts } from "./common.ts";
+import { agentUpdateCommand } from "../api/agent.ts";
+import { updateAgent } from "../../agent-update.ts";
+import { ApiError } from "../../lib/errors.ts";
+import { randomToken } from "../../lib/crypto.ts";
+import { STYLE_NONCE_HEADER } from "../../security.ts";
 
 interface JoinFlash extends Flash {
 	joinToken?: string;
@@ -51,12 +59,16 @@ async function render(
 		containerId?: string;
 		actions?: SafeHtml;
 		flash?: Flash | null;
+		console?: boolean;
 	},
 	content: SafeHtml,
 	status = 200,
 ): Promise<Response> {
 	const tree = await treeHosts(hub);
-	return page(shell({ ...options, auth, tree, flash: options.flash === undefined ? popFlash(auth) : options.flash }, content), status);
+	const nonce = options.console ? randomToken(18) : undefined;
+	const response = page(shell({ ...options, auth, tree, nonce, flash: options.flash === undefined ? popFlash(auth) : options.flash }, content), status);
+	if (nonce) response.headers.set(STYLE_NONCE_HEADER, nonce);
+	return response;
 }
 
 async function loadHost(ctx: AppContext): Promise<Host> {
@@ -76,7 +88,7 @@ function failure(err: unknown): string {
 	return `The agent reported: ${(err as Error).message}`;
 }
 
-export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firewall: FirewallManager): void {
+export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firewall: FirewallManager, system: SystemUpdates): void {
 	async function updateCounts(stacks: Stack[]): Promise<Map<number, number | null>> {
 		const out = new Map<number, number | null>();
 		for (const stack of stacks) {
@@ -170,18 +182,21 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 			{
 				title: host.name,
 				crumbs: [{ label: "Datacenter", href: "/" }, { label: host.name }],
-				watch: [`host:${host.id}`, `metrics:${host.id}`],
+				watch: [`host:${host.id}`, `metrics:${host.id}`, ...(tab === "system" ? [`system:${host.id}`] : [])],
 				hostId: host.id,
 			},
 			hostPage(hostView(hub, host), tab, auth.session.csrf, {
 				range: isRange(range) ? range : "1h",
 				stacks: new Map(stacks.map((s) => [s.name, s.id])),
+				updateCommand: agentUpdateCommand(),
 				body:
 					tab === "stacks"
 						? stacksTab(hostView(hub, host), stacks, auth.session.csrf, await updateCounts(stacks))
 						: tab === "firewall"
 							? await firewallBody(hub, firewall, host.id, auth.session.csrf)
-							: undefined,
+							: tab === "system"
+								? systemBody(hub, system, hostView(hub, host), auth.session.csrf)
+								: undefined,
 			}),
 		);
 	});
@@ -202,6 +217,20 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 			await audit({ userId: auth.user.id, hostId: host.id, action: "host.rename", target: `${host.name} -> ${name.value}`, ip: clientIp(ctx) });
 		}
 		flash(auth, { kind: "ok", text: "Saved." });
+		return redirect(`/hosts/${host.id}?tab=settings`);
+	});
+
+	app.post("/hosts/:id/agent/update", async (ctx) => {
+		const auth = await requireAuth(ctx);
+		if (auth instanceof Response) return auth;
+		checkCsrf(auth, await formData(ctx));
+		const host = await loadHost(ctx);
+		try {
+			const version = await updateAgent(hub, host.id, { id: auth.user.id, ip: clientIp(ctx) });
+			flash(auth, { kind: "ok", text: `The agent is updating to ${version}. It reconnects in a few seconds and this page follows.` });
+		} catch (err) {
+			flash(auth, { kind: "error", text: err instanceof ApiError ? err.message : `Could not update the agent. ${failure(err)}` });
+		}
 		return redirect(`/hosts/${host.id}?tab=settings`);
 	});
 
@@ -252,8 +281,8 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 		}
 		const path = `/hosts/${host.id}/containers/${summary.id}`;
 		const state = detail?.state ?? summary.state;
-		const actions = html`${actionButtons(host.id, { id: summary.id, state }, auth.session.csrf, path)}
-			<a class="button danger" href="${path}/remove">Remove</a>`;
+		const actions = html`${state === "running" && hub.isOnline(host.id) ? html`<a class="button" href="${path}/console">Console</a>` : ""}
+			${actionButtons(host.id, { id: summary.id, state }, auth.session.csrf, path)} <a class="button danger" href="${path}/remove">Remove</a>`;
 		return render(
 			hub,
 			auth,
@@ -280,6 +309,34 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 					return isRange(r) ? r : "1h";
 				})(),
 			}),
+		);
+	});
+
+	app.get("/hosts/:id/containers/:cid/console", async (ctx) => {
+		const auth = await requireAuth(ctx);
+		if (auth instanceof Response) return auth;
+		const host = await loadHost(ctx);
+		const ref = containerRef(ctx);
+		const summary = hub.snapshot(host.id)?.containers.find((c) => c.id === ref || c.name === ref);
+		if (!summary)
+			throw notFound(hub.isOnline(host.id) ? "This container no longer exists on the host." : "The agent is offline, so this container cannot be shown.");
+		const path = `/hosts/${host.id}/containers/${summary.id}`;
+		return render(
+			hub,
+			auth,
+			{
+				title: `Console of ${summary.name}`,
+				crumbs: [
+					{ label: "Datacenter", href: "/" },
+					{ label: host.name, href: `/hosts/${host.id}` },
+					{ label: summary.name, href: path },
+					{ label: "Console" },
+				],
+				hostId: host.id,
+				containerId: summary.id,
+				console: summary.state === "running",
+			},
+			consolePage({ hostId: host.id, container: summary, back: path }),
 		);
 	});
 

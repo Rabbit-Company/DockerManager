@@ -1,0 +1,135 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Host } from "../src/controller/db/hosts.ts";
+import { agentUpdateCommand, installScript } from "../src/controller/routes/api/agent.ts";
+import { hostPage, overviewPage, type HostView } from "../src/controller/ssr/pages/hosts.ts";
+import type { HostFacts } from "../src/shared/protocol.ts";
+import { isOlderVersion, VERSION } from "../src/shared/version.ts";
+
+test("versions compare by their numbers", () => {
+	expect(isOlderVersion("0.2.1", "0.3.0")).toBe(true);
+	expect(isOlderVersion("0.9.0", "0.10.0")).toBe(true);
+	expect(isOlderVersion("1.0.0", "0.10.0")).toBe(false);
+	expect(isOlderVersion("0.3.0", "0.3.0")).toBe(false);
+	expect(isOlderVersion("v0.3.0", "0.3.1")).toBe(true);
+	expect(isOlderVersion("dev", "0.3.0")).toBe(false);
+});
+
+describe("the agent install script", () => {
+	const work = mkdtempSync(join(tmpdir(), "dm-agent-update-"));
+	const arch = process.arch === "arm64" ? "arm64" : "x64";
+	let server: ReturnType<typeof Bun.serve>;
+	let script = "";
+
+	/** A stand-in agent binary that answers `version` like the real one. */
+	const agentBinary = (version: string) => `#!/bin/sh\n[ "$1" = version ] && echo ${version}\n`;
+
+	beforeAll(() => {
+		server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch: (req) =>
+				new URL(req.url).pathname === `/downloads/agent-linux-${arch}` ? new Response(agentBinary("9.9.9")) : new Response("missing", { status: 404 }),
+		});
+		script = join(work, "install.sh");
+		writeFileSync(script, installScript(`http://127.0.0.1:${server.port}`));
+		mkdirSync(join(work, "bin"));
+		writeFileSync(join(work, "bin", "systemctl"), `#!/bin/sh\necho "$*" >> "${join(work, "systemctl.log")}"\n`);
+		chmodSync(join(work, "bin", "systemctl"), 0o755);
+	});
+
+	afterAll(() => {
+		server.stop(true);
+		rmSync(work, { recursive: true, force: true });
+	});
+
+	async function run(root: string, args: string[]) {
+		const proc = Bun.spawn(["sh", script, ...args], {
+			env: { PATH: `${join(work, "bin")}:${process.env.PATH}`, DM_ROOT: root },
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+		return { out, err, code };
+	}
+
+	test("--update replaces the binary of an installed agent and restarts it", async () => {
+		const root = join(work, "installed");
+		mkdirSync(join(root, "usr/local/bin"), { recursive: true });
+		mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+		writeFileSync(join(root, "usr/local/bin/dockermanager-agent"), agentBinary("0.2.1"), { mode: 0o755 });
+		writeFileSync(join(root, "etc/systemd/system/dockermanager-agent.service"), "[Unit]\n");
+		const r = await run(root, ["--update"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("updated from 0.2.1 to 9.9.9");
+		expect(readFileSync(join(root, "usr/local/bin/dockermanager-agent"), "utf8")).toBe(agentBinary("9.9.9"));
+		expect(readFileSync(join(work, "systemctl.log"), "utf8")).toContain("restart dockermanager-agent");
+	});
+
+	test("--update refuses a host where the agent was never installed", async () => {
+		const r = await run(join(work, "empty"), ["--update"]);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain("Use the join command");
+	});
+
+	test("an install still needs a token", async () => {
+		const r = await run(join(work, "fresh"), []);
+		expect(r.code).toBe(2);
+		expect(r.err).toContain("Missing --token");
+	});
+});
+
+describe("the update command in the UI", () => {
+	const facts = (agentVersion: string): HostFacts => ({
+		hostname: "h",
+		os: "Debian",
+		kernel: "6",
+		arch: "x86_64",
+		cpus: 2,
+		memoryBytes: 1e9,
+		runtime: "docker",
+		runtimeVersion: "27",
+		apiVersion: "1.47",
+		rootless: false,
+		agentVersion,
+	});
+	const view = (agentVersion: string): HostView => ({
+		host: {
+			id: 7,
+			name: "web-1",
+			hostname: "h",
+			facts: facts(agentVersion),
+			enrolled: true,
+			joinPending: false,
+			enrolledAt: null,
+			lastSeenAt: null,
+			createdAt: "",
+		} as Host,
+		online: true,
+		facts: facts(agentVersion),
+		snapshot: null,
+		latest: null,
+		disk: null,
+		storage: null,
+	});
+	const command = agentUpdateCommand("https://ctl.example");
+
+	test("an older agent is flagged and its settings show the command", () => {
+		expect(command).toBe("curl -fsSL https://ctl.example/install.sh | sudo sh -s -- --update");
+		const settings = String(hostPage(view("0.0.1"), "settings", "csrf", { updateCommand: command }));
+		expect(settings).toContain(command);
+		expect(settings).toContain("This host runs agent <strong>0.0.1</strong>");
+		expect(settings).toContain(`Update to ${VERSION}`);
+		expect(String(overviewPage([view("0.0.1")]))).toContain("agent update available");
+	});
+
+	test("a current agent is not flagged but still shows the command", () => {
+		const settings = String(hostPage(view(VERSION), "settings", "csrf", { updateCommand: command }));
+		expect(settings).toContain(command);
+		expect(settings).not.toContain("Update to");
+		expect(String(overviewPage([view(VERSION)]))).not.toContain("agent update available");
+	});
+});

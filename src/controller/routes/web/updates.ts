@@ -12,6 +12,7 @@ import { cleanText } from "../../../shared/validate.ts";
 import type { SafeHtml } from "../../ssr/html.ts";
 import { shell, type Crumb, type Flash } from "../../ssr/layout.ts";
 import { hasUpdate, registriesPage, updatesPage, type UpdateRow } from "../../ssr/pages/updates.ts";
+import type { SystemRow } from "../../ssr/pages/system.ts";
 import type { AppContext, AppState } from "../../types.ts";
 import type { Updates } from "../../updates.ts";
 import { flash, intParam, popFlash, requireAuth, treeHosts } from "./common.ts";
@@ -100,7 +101,13 @@ export function updateRoutes(app: Web<AppState>, hub: Hub, updates: Updates): vo
 	app.get("/updates", async (ctx) => {
 		const auth = await requireAuth(ctx);
 		if (auth instanceof Response) return auth;
-		const hosts = new Map((await listHosts()).map((h) => [h.id, h.name]));
+		const hostList = await listHosts();
+		const hosts = new Map(hostList.map((h) => [h.id, h.name]));
+		const system: SystemRow[] = [];
+		for (const host of hostList) {
+			const report = hub.system(host.id);
+			if (report && (report.packages.length > 0 || report.rebootRequired)) system.push({ hostId: host.id, hostName: host.name, report });
+		}
 		const rows: UpdateRow[] = [];
 		const errors: UpdateRow[] = [];
 		for (const stack of await listAllStacks()) {
@@ -116,6 +123,7 @@ export function updateRoutes(app: Web<AppState>, hub: Hub, updates: Updates): vo
 			updatesPage({
 				rows,
 				errors,
+				system,
 				csrf: auth.session.csrf,
 				lastRun: updates.lastRun,
 				checking: updates.running,

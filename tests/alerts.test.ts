@@ -9,7 +9,7 @@ import { sql, timestamp } from "../src/controller/db/index.ts";
 import { createHost, enrollHost, getHost } from "../src/controller/db/hosts.ts";
 import { createStack } from "../src/controller/db/stacks.ts";
 import { Hub, type Socket } from "../src/controller/hub.ts";
-import type { ContainerSummary, MetricsSample, NvmeDrive, Snapshot, StorageReport } from "../src/shared/protocol.ts";
+import type { ContainerSummary, MetricsSample, NvmeDrive, Snapshot, StorageReport, SystemReport } from "../src/shared/protocol.ts";
 import { FakeHttp, FakeSmtp } from "./fake-receivers.ts";
 
 const settings = new Map(RULES.map((r) => [r.id, defaultSetting(r.id)]));
@@ -112,6 +112,34 @@ describe("conditions", () => {
 		expect(rules(conditions({ ...base, settings: off, online: () => true, hub: { snapshot: () => snap, latest: () => latest } }))).not.toContain(
 			"disk_full fs:1:/",
 		);
+	});
+
+	test("system update and reboot alerts are off until turned on", () => {
+		const report: SystemReport = {
+			checkedAt: Date.now(),
+			manager: "apt",
+			packages: [
+				{ name: "openssl", current: "1", available: "2", repo: "jammy-security", security: true },
+				{ name: "curl", current: "1", available: "2", repo: "jammy-updates", security: false },
+			],
+			rebootRequired: true,
+			permitted: true,
+			upgrading: false,
+			error: null,
+		};
+		const hub = { snapshot: () => null, latest: () => null, system: () => report };
+		expect(defaultSetting("system_updates").enabled).toBe(false);
+		expect(defaultSetting("system_reboot").enabled).toBe(false);
+		expect(conditions({ ...base, online: () => true, hub })).toEqual([]);
+		expect(conditions({ ...base, settings: new Map(), online: () => true, hub })).toEqual([]);
+		const on = new Map(settings);
+		on.set("system_updates", { ...defaultSetting("system_updates"), enabled: true });
+		on.set("system_reboot", { ...defaultSetting("system_reboot"), enabled: true });
+		const found = conditions({ ...base, settings: on, online: () => true, hub });
+		expect(rules(found)).toEqual(["system_reboot host:1", "system_updates host:1"]);
+		expect(found.find((c) => c.rule === "system_updates")).toMatchObject({ title: "web-1: 2 system updates waiting, 1 for security", detail: "openssl" });
+		const upgrading = { ...hub, system: () => ({ ...report, upgrading: true }) };
+		expect(rules(conditions({ ...base, settings: on, online: () => true, hub: upgrading }))).toEqual(["system_updates host:1"]);
 	});
 
 	test("offline hosts wait for the grace period after a controller start", () => {

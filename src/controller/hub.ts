@@ -9,6 +9,7 @@ import {
 	type MetricsSample,
 	type Snapshot,
 	type StorageReport,
+	type SystemReport,
 } from "../shared/protocol.ts";
 import { randomToken } from "./lib/crypto.ts";
 
@@ -33,6 +34,7 @@ interface AgentLink {
 	latest: MetricsSample | null;
 	disk: DiskUsage | null;
 	storage: StorageReport | null;
+	system: SystemReport | null;
 	connectedAt: number;
 	lastMessageAt: number;
 }
@@ -48,6 +50,7 @@ export interface StreamSink {
 interface OpenStream {
 	hostId: number;
 	sink: StreamSink;
+	console?: boolean;
 }
 
 function browserSink(stream: string, browser: Socket, send: (ws: Socket, message: Record<string, unknown>) => void): StreamSink {
@@ -160,6 +163,10 @@ export class Hub {
 		return this.agents.get(hostId)?.storage ?? null;
 	}
 
+	system(hostId: number): SystemReport | null {
+		return this.agents.get(hostId)?.system ?? null;
+	}
+
 	connectedAt(hostId: number): number | null {
 		return this.agents.get(hostId)?.connectedAt ?? null;
 	}
@@ -184,6 +191,7 @@ export class Hub {
 			latest: previous?.latest ?? null,
 			disk: previous?.disk ?? null,
 			storage: previous?.storage ?? null,
+			system: previous?.system ?? null,
 			connectedAt: now,
 			lastMessageAt: now,
 		});
@@ -275,6 +283,10 @@ export class Hub {
 				link.storage = message.storage;
 				this.changed(hostId);
 				return;
+			case "system":
+				link.system = message.system;
+				this.changed(hostId);
+				return;
 			case "firewall":
 				this.onFirewall?.(hostId, message.event, message.detail);
 				return;
@@ -329,7 +341,7 @@ export class Hub {
 	}
 
 	/** Starts a job on a host whose output streams back, such as a backup or a restore. */
-	async runJob<M extends "backup.run" | "backup.restore" | "backup.verify">(
+	async runJob<M extends "backup.run" | "backup.restore" | "backup.verify" | "system.upgrade">(
 		hostId: number,
 		method: M,
 		params: Omit<Methods[M]["params"], "stream">,
@@ -359,13 +371,78 @@ export class Hub {
 
 	closeLogs(stream: string, browser: Socket): void {
 		const entry = this.streams.get(stream);
-		if (!entry || entry.sink.owner !== browser) return;
+		if (!entry || entry.sink.owner !== browser || entry.console) return;
 		this.streams.delete(stream);
 		void this.request(entry.hostId, "logs.close", { stream }).catch(() => {});
 	}
 
+	/**
+	 * Opens a shell in a container for one browser. Output goes to that browser
+	 * only, and `onEnd` hears when the shell is gone for whatever reason.
+	 */
+	async openConsole(
+		hostId: number,
+		container: string,
+		size: { cols: number; rows: number },
+		browser: Socket,
+		onEnd?: (error: string | null) => void,
+	): Promise<string> {
+		const stream = randomToken(12);
+		this.streams.set(stream, {
+			hostId,
+			console: true,
+			sink: {
+				owner: browser,
+				data: (data) => this.send(browser, { type: "console.data", stream, data }),
+				end: (error) => {
+					this.send(browser, { type: "console.end", stream, error });
+					onEnd?.(error);
+				},
+			},
+		});
+		try {
+			await this.request(hostId, "console.open", { stream, id: container, ...size });
+		} catch (err) {
+			this.streams.delete(stream);
+			throw err;
+		}
+		return stream;
+	}
+
+	private ownConsole(stream: string, browser: Socket): OpenStream | null {
+		const entry = this.streams.get(stream);
+		return entry?.console && entry.sink.owner === browser ? entry : null;
+	}
+
+	consoleInput(stream: string, browser: Socket, data: string): void {
+		const entry = this.ownConsole(stream, browser);
+		const link = entry ? this.agents.get(entry.hostId) : undefined;
+		if (link) this.send(link.ws, { type: "stream.input", stream, data });
+	}
+
+	consoleResize(stream: string, browser: Socket, size: { cols: number; rows: number }): void {
+		const entry = this.ownConsole(stream, browser);
+		const link = entry ? this.agents.get(entry.hostId) : undefined;
+		if (link) this.send(link.ws, { type: "stream.resize", stream, ...size });
+	}
+
+	/** Asks the agent to end the shell. Its end message then closes the stream here. */
+	closeConsole(stream: string, browser: Socket): void {
+		const entry = this.ownConsole(stream, browser);
+		if (!entry) return;
+		void this.request(entry.hostId, "console.close", { stream }).catch((err: Error) => {
+			if (this.streams.get(stream) !== entry) return;
+			this.streams.delete(stream);
+			entry.sink.end(err.message);
+		});
+	}
+
 	browserClosed(browser: Socket): void {
-		for (const [stream, entry] of this.streams) if (entry.sink.owner === browser) this.closeLogs(stream, browser);
+		for (const [stream, entry] of this.streams) {
+			if (entry.sink.owner !== browser) continue;
+			if (entry.console) this.closeConsole(stream, browser);
+			else this.closeLogs(stream, browser);
+		}
 	}
 
 	/** Closes the socket of a host that was deleted or enrolled again. */

@@ -5,7 +5,7 @@ import { listAllStacks } from "../db/stacks.ts";
 import type { Hub } from "../hub.ts";
 import { logger } from "../lib/logger.ts";
 import { deliver, type Notice } from "./channels.ts";
-import { RULE, type RuleId, type RuleSetting } from "./rules.ts";
+import { defaultSetting, RULE, type RuleId, type RuleSetting } from "./rules.ts";
 import { setFiring } from "./state.ts";
 
 export interface Condition {
@@ -27,7 +27,7 @@ const STORAGE_FRESH_MS = 20 * 60_000;
 export function conditions(input: {
 	hosts: Host[];
 	online: (id: number) => boolean;
-	hub: Pick<Hub, "snapshot" | "latest"> & Partial<Pick<Hub, "storage">>;
+	hub: Pick<Hub, "snapshot" | "latest"> & Partial<Pick<Hub, "storage" | "system">>;
 	settings: Map<RuleId, RuleSetting>;
 	deployedProjects: Map<number, Set<string>>;
 	now: number;
@@ -35,7 +35,7 @@ export function conditions(input: {
 	link: (path: string) => string;
 }): Condition[] {
 	const out: Condition[] = [];
-	const on = (rule: RuleId) => input.settings.get(rule)?.enabled !== false;
+	const on = (rule: RuleId) => (input.settings.get(rule) ?? defaultSetting(rule)).enabled;
 	const threshold = (rule: RuleId) => input.settings.get(rule)?.threshold ?? RULE[rule].threshold ?? 0;
 	for (const host of input.hosts) {
 		if (!host.enrolled) continue;
@@ -54,6 +54,35 @@ export function conditions(input: {
 				});
 			}
 			continue;
+		}
+		const system = input.hub.system?.(host.id);
+		if (system) {
+			const link = input.link(`/hosts/${host.id}?tab=system`);
+			const count = system.packages.length;
+			if (on("system_updates") && count > 0) {
+				const security = system.packages.filter((p) => p.security);
+				out.push({
+					rule: "system_updates",
+					target: `host:${host.id}`,
+					hostId: host.id,
+					title: `${host.name}: ${count} system ${count === 1 ? "update" : "updates"} waiting${security.length > 0 ? `, ${security.length} for security` : ""}`,
+					detail: (security.length > 0 ? security : system.packages)
+						.slice(0, 10)
+						.map((p) => p.name)
+						.join(", ")
+						.concat(count > 10 ? ", ..." : ""),
+					link,
+				});
+			}
+			if (on("system_reboot") && system.rebootRequired === true && !system.upgrading)
+				out.push({
+					rule: "system_reboot",
+					target: `host:${host.id}`,
+					hostId: host.id,
+					title: `${host.name} needs a reboot`,
+					detail: "Installed updates take effect only after the host restarts.",
+					link,
+				});
 		}
 		const sample = input.hub.latest(host.id);
 		const storage = input.hub.storage?.(host.id);

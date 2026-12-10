@@ -59,21 +59,31 @@ function sameSite(req: Request): boolean {
 	}
 }
 
+/** The command that updates an installed agent to the version this controller serves. The script finds the architecture itself. */
+export function agentUpdateCommand(domain = config.server.domain): string {
+	return `curl -fsSL ${domain}/install.sh | sudo sh -s -- --update`;
+}
+
 export function installScript(domain = config.server.domain): string {
 	return `#!/bin/sh
 # Installs the agent as a systemd service and connects it to ${domain}
+#   sh -s -- --token <join token>   install and enroll
+#   sh -s -- --update               replace the binary of an installed agent and restart it, keeping its enrollment
 set -eu
 URL="${domain}"
 TOKEN=""
+UPDATE=no
+ROOT="\${DM_ROOT:-}"
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--token) TOKEN="$2"; shift 2 ;;
 		--url) URL="$2"; shift 2 ;;
+		--update) UPDATE=yes; shift ;;
 		*) echo "Unknown option $1" >&2; exit 2 ;;
 	esac
 done
-[ -n "$TOKEN" ] || { echo "Missing --token" >&2; exit 2; }
-[ "$(id -u)" -eq 0 ] || { echo "Run this as root" >&2; exit 1; }
+[ "$UPDATE" = yes ] || [ -n "$TOKEN" ] || { echo "Missing --token" >&2; exit 2; }
+[ -n "$ROOT" ] || [ "$(id -u)" -eq 0 ] || { echo "Run this as root" >&2; exit 1; }
 command -v systemctl >/dev/null || { echo "systemd is required" >&2; exit 1; }
 case "$(uname -m)" in
 	x86_64|amd64) ARCH=x64 ;;
@@ -81,12 +91,25 @@ case "$(uname -m)" in
 	*) echo "Unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 case "$URL" in https://*) ;; *) echo "Warning: $URL is not HTTPS. Use it only on a trusted network." >&2 ;; esac
-BIN=/usr/local/bin/dockermanager-agent
+BIN="$ROOT/usr/local/bin/dockermanager-agent"
+UNIT="$ROOT/etc/systemd/system/dockermanager-agent.service"
+if [ "$UPDATE" = yes ]; then
+	[ -f "$UNIT" ] && [ -f "$BIN" ] || { echo "The agent is not installed here. Use the join command from the controller instead." >&2; exit 1; }
+	BEFORE="$("$BIN" version 2>/dev/null || echo unknown)"
+fi
+mkdir -p "$(dirname "$BIN")"
 curl -fsSL "$URL/downloads/agent-linux-$ARCH" -o "$BIN.tmp"
 chmod 755 "$BIN.tmp"
+# A running program cannot be overwritten, but it can be replaced.
 mv "$BIN.tmp" "$BIN"
+if [ "$UPDATE" = yes ]; then
+	systemctl restart dockermanager-agent
+	echo "The agent is updated from $BEFORE to $("$BIN" version 2>/dev/null || echo unknown) and running again."
+	exit 0
+fi
 "$BIN" enroll --url "$URL" --token "$TOKEN"
-cat > /etc/systemd/system/dockermanager-agent.service <<'UNIT'
+mkdir -p "$(dirname "$UNIT")"
+cat > "$UNIT" <<'UNIT'
 [Unit]
 Description=DockerManager agent
 After=network-online.target docker.service podman.socket
@@ -208,7 +231,9 @@ export function agentRoutes(app: Web<AppState>, hub: Hub): void {
 			if (!socket.data.sessionCsrf) return;
 			if (msg.type === "watch") {
 				const wanted = new Set(
-					msg.topics.filter((t) => t === "hosts" || t === "metrics" || t === "alerts" || /^(host|metrics|deploy|backup|task):\d{1,15}$/.test(t)),
+					msg.topics.filter(
+						(t) => t === "hosts" || t === "metrics" || t === "alerts" || /^(host|metrics|deploy|backup|task|move|transfer|system):\d{1,15}$/.test(t),
+					),
 				);
 				for (const topic of socket.data.topics!) if (!wanted.has(topic)) socket.unsubscribe(topic);
 				for (const topic of wanted) socket.subscribe(topic);
@@ -221,6 +246,34 @@ export function agentRoutes(app: Web<AppState>, hub: Hub): void {
 				);
 			} else if (msg.type === "logs.close") {
 				hub.closeLogs(msg.stream, socket);
+			} else if (msg.type === "console.open") {
+				if (!isContainerRef(msg.container)) return;
+				const session = await findSessionByCsrf(socket.data.sessionCsrf);
+				if (!session || session.mfaPending) return socket.close(4003, "session ended");
+				const name = hub.snapshot(msg.host)?.containers.find((c) => c.id === msg.container || c.name === msg.container)?.name ?? msg.container.slice(0, 12);
+				const entry = { userId: session.userId, hostId: msg.host, target: name, ip: socket.data.clientIp ?? null };
+				const started = Date.now();
+				hub
+					.openConsole(msg.host, msg.container, { cols: msg.cols, rows: msg.rows }, socket, (error) => {
+						const minutes = Math.max(1, Math.round((Date.now() - started) / 60_000));
+						void audit({ ...entry, action: "container.console.close", detail: error ?? `Open for ${minutes} min.` }).catch(() => {});
+					})
+					.then(
+						(stream) => {
+							void audit({ ...entry, action: "container.console" }).catch(() => {});
+							socket.send(JSON.stringify({ type: "console.opened", stream }));
+						},
+						(err: Error) => {
+							void audit({ ...entry, action: "container.console", ok: false, detail: err.message }).catch(() => {});
+							socket.send(JSON.stringify({ type: "console.end", stream: null, error: err.message }));
+						},
+					);
+			} else if (msg.type === "console.input") {
+				hub.consoleInput(msg.stream, socket, msg.data);
+			} else if (msg.type === "console.resize") {
+				hub.consoleResize(msg.stream, socket, { cols: msg.cols, rows: msg.rows });
+			} else if (msg.type === "console.close") {
+				hub.closeConsole(msg.stream, socket);
 			}
 		},
 		close(ws) {

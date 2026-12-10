@@ -31,6 +31,8 @@ import { Alerting } from "./alerts/engine.ts";
 import { setFiring } from "./alerts/state.ts";
 import { alertRoutes } from "./routes/web/alerts.ts";
 import { FirewallManager } from "./firewall.ts";
+import { SystemUpdates } from "./system.ts";
+import { systemRoutes } from "./routes/web/system.ts";
 import { firewallRoutes } from "./routes/web/firewall.ts";
 import { countFiring, pruneAlerts } from "./db/alerts.ts";
 import { listAllStacks } from "./db/stacks.ts";
@@ -130,6 +132,7 @@ export function createApp(
 	backups: Backups = new Backups(hub, deployments),
 	alerting: Alerting = new Alerting(hub, config.server.domain),
 	firewall: FirewallManager = new FirewallManager(hub),
+	system: SystemUpdates = new SystemUpdates(hub),
 ): Web<AppState> {
 	firewall.onReverted = (hostId, detail) => void alerting.firewallReverted(hostId, detail).catch(() => {});
 	connectAlerts(alerting, deployments, backups, updates);
@@ -164,7 +167,7 @@ export function createApp(
 
 	app.get("/health", () => Response.json({ ok: true, version: VERSION, agents: hub.onlineCount() }, { headers: { "Cache-Control": NO_STORE } }));
 	app.get("/favicon.svg", () => new Response(FAVICON, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } }));
-	for (const asset of [assets.css, assets.js, assets.editor]) {
+	for (const asset of [assets.css, assets.js, assets.editor, assets.console, assets.consoleCss]) {
 		app.get(asset.path, () => new Response(asset.body, { headers: { "Content-Type": asset.type, "Cache-Control": "public, max-age=31536000, immutable" } }));
 	}
 
@@ -175,7 +178,8 @@ export function createApp(
 	alertRoutes(app, hub, alerting);
 	firewallRoutes(app, hub, firewall);
 	updateRoutes(app, hub, updates);
-	hostRoutes(app, hub, updates, firewall);
+	systemRoutes(app, hub, system);
+	hostRoutes(app, hub, updates, firewall, system);
 
 	app.onNotFound((ctx) => {
 		if (wantsJson(ctx.req)) return ctx.json({ error: "not_found", message: "Unknown endpoint." }, 404);

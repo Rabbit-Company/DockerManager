@@ -4,6 +4,7 @@ import type { RegistryLogin } from "../../db/updates.ts";
 import type { ServiceUpdate } from "../../updates.ts";
 import { ago, dateTime } from "../format.ts";
 import { html, type SafeHtml } from "../html.ts";
+import { systemUpdatesGroup, type SystemRow } from "./system.ts";
 
 export function hasUpdate(u: ServiceUpdate): boolean {
 	return u.offer !== null || u.rebuilt === true;
@@ -132,6 +133,8 @@ export interface UpdateRow {
 export function updatesPage(input: {
 	rows: UpdateRow[];
 	errors: UpdateRow[];
+	/** Hosts with operating system updates or a pending reboot. */
+	system?: SystemRow[];
 	csrf: string;
 	lastRun: string | null;
 	checking: boolean;
@@ -153,7 +156,7 @@ export function updatesPage(input: {
 		${
 			input.rows.length === 0
 				? html`<section class="empty">
-						<h2>Everything is up to date</h2>
+						<h2>${(input.system ?? []).length > 0 ? "All images are up to date" : "Everything is up to date"}</h2>
 						<p>Images of stacks are checked every few hours. Updates show up here and on each stack.</p>
 					</section>`
 				: html`<div class="table-wrap">
@@ -205,7 +208,8 @@ export function updatesPage(input: {
 						</div>
 					</section>`
 				: ""
-		}`;
+		}
+		${systemUpdatesGroup(input.system ?? [])}`;
 }
 
 export function registriesPage(logins: RegistryLogin[], csrf: string, error?: string, registry = "", username = ""): SafeHtml {

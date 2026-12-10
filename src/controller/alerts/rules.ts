@@ -16,7 +16,9 @@ export type RuleId =
 	| "backup_failed"
 	| "deploy_failed"
 	| "update_available"
-	| "firewall_reverted";
+	| "firewall_reverted"
+	| "system_updates"
+	| "system_reboot";
 
 export interface RuleDefinition {
 	id: RuleId;
@@ -27,6 +29,8 @@ export interface RuleDefinition {
 	threshold: number | null;
 	/** How long the condition must hold, null for rules that fire on an event. */
 	minutes: number | null;
+	/** Off until turned on, for rules most hosts would trip all the time. */
+	off?: boolean;
 }
 
 export const RULES: RuleDefinition[] = [
@@ -95,6 +99,24 @@ export const RULES: RuleDefinition[] = [
 		threshold: null,
 		minutes: null,
 	},
+	{
+		id: "system_updates",
+		label: "System updates waiting",
+		help: "Operating system packages could be upgraded for this long. Security updates are named on apt hosts.",
+		severity: "info",
+		threshold: null,
+		minutes: 1440,
+		off: true,
+	},
+	{
+		id: "system_reboot",
+		label: "Reboot needed",
+		help: "Installed updates, such as a new kernel, take effect only after the host restarts.",
+		severity: "warning",
+		threshold: null,
+		minutes: 60,
+		off: true,
+	},
 ];
 
 export const RULE = Object.fromEntries(RULES.map((r) => [r.id, r])) as Record<RuleId, RuleDefinition>;
@@ -113,5 +135,5 @@ export interface RuleSetting {
 
 export function defaultSetting(id: RuleId): RuleSetting {
 	const r = RULE[id];
-	return { enabled: true, threshold: r.threshold, minutes: r.minutes, channels: null };
+	return { enabled: r.off !== true, threshold: r.threshold, minutes: r.minutes, channels: null };
 }

@@ -41,11 +41,13 @@ export interface ShellOptions {
 	actions?: SafeHtml;
 	/** Loads the code editor, only on pages with a compose editor. */
 	editor?: boolean;
+	/** Loads the terminal, only on container console pages. */
+	console?: boolean;
 	/** Lets the editor add its style element under the page's content security policy. */
 	nonce?: string;
 }
 
-function head(title: string, editor = false, nonce?: string): SafeHtml {
+function head(title: string, editor = false, nonce?: string, terminal = false): SafeHtml {
 	return html`<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="color-scheme" content="dark light" />
@@ -54,7 +56,14 @@ function head(title: string, editor = false, nonce?: string): SafeHtml {
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<link rel="stylesheet" href="${assets.css.path}" />
 		<script type="module" src="${assets.js.path}"></script>
-		${editor ? html`<script type="module" src="${assets.editor.path}"></script>` : ""} ${nonce ? html`<meta name="style-nonce" content="${nonce}" />` : ""}`;
+		${editor ? html`<script type="module" src="${assets.editor.path}"></script>` : ""}
+		${
+			terminal
+				? html`<link rel="stylesheet" href="${assets.consoleCss.path}" />
+						<script type="module" src="${assets.console.path}"></script>`
+				: ""
+		}
+		${nonce ? html`<meta name="style-nonce" content="${nonce}" />` : ""}`;
 }
 
 export function dot(tone: "ok" | "warn" | "bad" | "idle", label: string): SafeHtml {
@@ -195,7 +204,7 @@ export function flashBox(flash: Flash | null | undefined): SafeHtml {
 export function shell(options: ShellOptions, content: SafeHtml): string {
 	return `<!doctype html>${html`<html lang="en">
 		<head>
-			${head(options.title, options.editor, options.nonce)}
+			${head(options.title, options.editor, options.nonce, options.console)}
 		</head>
 		<body data-watch="${[...new Set([...(options.watch ?? []), "alerts"])].join(" ")}" data-socket-csrf="${options.auth.session.csrf}">
 			${header(options)}

@@ -5,6 +5,7 @@ import { ago, bytes, dateTime, portRows, shortId, stateTone, type PortRow } from
 import { html, type SafeHtml } from "../html.ts";
 import { dot } from "../layout.ts";
 import type { Range } from "../../db/metrics.ts";
+import { canSelfUpdate, isOlderVersion, VERSION } from "../../../shared/version.ts";
 import { chartsPanel, containerValues, engineDiskPanel, filesystemsPanel, hostValues, live } from "./metrics.ts";
 
 export interface HostView {
@@ -15,6 +16,12 @@ export interface HostView {
 	latest: MetricsSample | null;
 	disk: DiskUsage | null;
 	storage: StorageReport | null;
+}
+
+/** The agent runs an older version than this controller, so it may lack features the controller offers. */
+export function agentOutdated(view: HostView): boolean {
+	const version = (view.facts ?? view.host.facts)?.agentVersion;
+	return typeof version === "string" && isOlderVersion(version, VERSION);
 }
 
 function cpusOf(view: HostView): number | null {
@@ -144,7 +151,10 @@ export function overviewPage(views: HostView[], updates = 0): SafeHtml {
 								</dl>`
 							: html`<p class="muted">${v.host.enrolled ? "No facts reported yet." : "Run the join command on this host."}</p>`
 					}
-					<p class="host-card-foot muted">${v.online ? "Connected" : v.host.lastSeenAt ? `Last seen ${ago(v.host.lastSeenAt)}` : "Never connected"}</p>
+					<p class="host-card-foot muted">
+						${v.online ? "Connected" : v.host.lastSeenAt ? `Last seen ${ago(v.host.lastSeenAt)}` : "Never connected"}
+						${agentOutdated(v) ? html` <span class="chip chip-warn">agent update available</span>` : ""}
+					</p>
 				</a>`;
 			})}
 		</section>
@@ -209,6 +219,7 @@ const TABS = [
 	["volumes", "Volumes"],
 	["networks", "Networks"],
 	["firewall", "Firewall"],
+	["system", "System"],
 	["settings", "Settings"],
 ] as const;
 
@@ -255,7 +266,10 @@ function factsPanel(view: HostView): SafeHtml {
 						<div class="summary-item"><span>Last seen</span><strong>${view.host.lastSeenAt ? ago(view.host.lastSeenAt) : "never"}</strong></div>`
 		}
 		<div class="summary-item"><span>Containers</span><strong>${view.online ? `${c.running} running of ${c.total}` : "unknown"}</strong></div>
-		<div class="summary-item"><span>Agent</span><strong>${facts?.agentVersion ?? "unknown"}</strong></div>
+		<div class="summary-item">
+			<span>Agent</span><strong>${facts?.agentVersion ?? "unknown"}</strong>
+			${agentOutdated(view) ? html`<a class="small" href="/hosts/${view.host.id}?tab=settings#agent-update">Update to ${VERSION}</a>` : ""}
+		</div>
 	</section>`;
 }
 
@@ -339,7 +353,7 @@ function containersTab(view: HostView, csrf: string, stacks: Map<string, number>
 	})}`;
 }
 
-function offlineNote(view: HostView): SafeHtml {
+export function offlineNote(view: HostView): SafeHtml {
 	if (!view.host.enrolled) {
 		return html`<section class="empty">
 			<h2>This host has not joined yet</h2>
@@ -447,8 +461,55 @@ function networksTab(view: HostView): SafeHtml {
 	</div>`;
 }
 
-function settingsTab(view: HostView, csrf: string): SafeHtml {
-	return html`<section class="panel narrow stack">
+function agentUpdatePanel(view: HostView, command: string, csrf: string): SafeHtml {
+	const facts = view.facts ?? view.host.facts;
+	if (!view.host.enrolled || !facts) return html``;
+	const outdated = agentOutdated(view);
+	const oneClick = outdated && view.online && canSelfUpdate(facts.agentVersion);
+	const commandBlock = html`<div class="command">
+		<pre class="mono" id="agent-update-command">${command}</pre>
+		<button class="button small" type="button" data-copy="agent-update-command">Copy</button>
+	</div>`;
+	return html`<section class="panel narrow stack" id="agent-update">
+		<h2>Update agent</h2>
+		${
+			!outdated
+				? html`<p class="muted">This host runs agent ${facts.agentVersion}, the same version as the controller.</p>`
+				: html`<p>This host runs agent <strong>${facts.agentVersion}</strong>, the controller is <strong>${VERSION}</strong>.</p>`
+		}
+		${
+			oneClick
+				? html`<form method="post" action="/hosts/${view.host.id}/agent/update" class="stack">
+							<input type="hidden" name="_csrf" value="${csrf}" />
+							<p class="muted small">
+								The agent downloads the new version from the controller, checks it and restarts. The host is offline for a few seconds. Containers keep running.
+							</p>
+							<div><button class="button primary" type="submit">Update agent to ${VERSION}</button></div>
+						</form>
+						<details>
+							<summary>Or run this on the host</summary>
+							${commandBlock}
+						</details>`
+				: outdated
+					? html`<p class="muted small">
+								${
+									!view.online
+										? "The agent is offline. Run this on the host to update it."
+										: html`Agent ${facts.agentVersion} cannot update itself yet. Run this on the host once, later updates are one click here.`
+								}
+							</p>
+							${commandBlock}`
+					: html`<details>
+							<summary>Command to update it by hand</summary>
+							${commandBlock}
+						</details>`
+		}
+	</section>`;
+}
+
+function settingsTab(view: HostView, csrf: string, updateCommand: string): SafeHtml {
+	return html`${agentUpdatePanel(view, updateCommand, csrf)}
+		<section class="panel narrow stack">
 			<form method="post" action="/hosts/${view.host.id}/rename" class="stack">
 				<input type="hidden" name="_csrf" value="${csrf}" />
 				<label>Name <input name="name" required maxlength="64" value="${view.host.name}" /></label>
@@ -584,7 +645,12 @@ function storageTab(view: HostView): SafeHtml {
 	</div>`;
 }
 
-export function hostPage(view: HostView, tab: HostTab, csrf: string, options: { range?: Range; stacks?: Map<string, number>; body?: SafeHtml } = {}): SafeHtml {
+export function hostPage(
+	view: HostView,
+	tab: HostTab,
+	csrf: string,
+	options: { range?: Range; stacks?: Map<string, number>; body?: SafeHtml; updateCommand?: string } = {},
+): SafeHtml {
 	const range = options.range ?? "1h";
 	const stacks = options.stacks ?? new Map<string, number>();
 	if (tab === "firewall") {
@@ -611,8 +677,8 @@ export function hostPage(view: HostView, tab: HostTab, csrf: string, options: { 
 					: tab === "networks"
 						? networksTab(view)
 						: tab === "settings"
-							? settingsTab(view, csrf)
-							: tab === "stacks"
+							? settingsTab(view, csrf, options.updateCommand ?? "")
+							: tab === "stacks" || tab === "system"
 								? (options.body ?? html``)
 								: containersTab(view, csrf, stacks);
 	return html`<div data-live="host">${factsPanel(view)} ${tabs(view.host.id, tab)}</div>
@@ -790,6 +856,29 @@ export function containerPage(input: {
 			</div>
 			<pre class="log-output" data-logs-output tabindex="0" aria-live="off">${input.online ? "Connecting..." : "The agent is offline."}</pre>
 		</section>`;
+}
+
+export function consolePage(input: { hostId: number; container: ContainerSummary; back: string }): SafeHtml {
+	if (input.container.state !== "running")
+		return html`<section class="empty">
+			<h2>The container is not running</h2>
+			<p>A console needs a running container. Start it first.</p>
+			<a class="button" href="${input.back}">Back to the container</a>
+		</section>`;
+	return html`<section class="panel console" data-console data-host="${input.hostId}" data-container="${input.container.id}" data-state="connecting">
+		<div class="logs-head">
+			<h2>Shell <span class="muted small">${input.container.image}</span></h2>
+			<div class="actions">
+				<span class="console-status small" data-console-status>Connecting...</span>
+				<button class="button small" type="button" data-console-reconnect hidden>Start a new session</button>
+				<button class="button small" type="button" data-console-end>End session</button>
+			</div>
+		</div>
+		<div class="console-screen" data-console-screen></div>
+		<p class="muted small">
+			Runs bash, ash or sh inside the container as its default user. Every session is in the audit log, and closes after 30 minutes without input.
+		</p>
+	</section>`;
 }
 
 export function removeContainerPage(hostId: number, container: ContainerSummary, csrf: string): SafeHtml {

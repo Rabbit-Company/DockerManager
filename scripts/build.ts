@@ -24,10 +24,12 @@ async function compile(entry: string, outfile: string, target: string, define: R
 
 const client = await bundle("app.ts");
 const editor = await bundle("editor.ts");
+const terminal = await bundle("console.ts");
 for (const arch of ["x64", "arm64"]) {
 	await compile("src/controller/index.ts", `dist/controller-linux-${arch}`, `bun-linux-${arch}`, {
 		CLIENT_BUNDLE: JSON.stringify(client),
 		EDITOR_BUNDLE: JSON.stringify(editor),
+		CONSOLE_BUNDLE: JSON.stringify(terminal),
 	});
 }
 copyFileSync(`${root}/dist/controller-linux-${process.arch === "arm64" ? "arm64" : "x64"}`, `${root}/dist/controller`);

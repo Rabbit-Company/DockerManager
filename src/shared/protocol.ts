@@ -194,6 +194,11 @@ export interface Methods {
 	"container.inspect": { params: { id: string }; result: ContainerDetail };
 	"logs.open": { params: { stream: string; id: string; tail: number }; result: { ok: true } };
 	"logs.close": { params: { stream: string }; result: { ok: true } };
+	/** An interactive shell in a container. Output comes as stream messages, input and size changes as stream.input and stream.resize. */
+	"console.open": { params: { stream: string; id: string; cols: number; rows: number }; result: { ok: true } };
+	"console.close": { params: { stream: string }; result: { ok: true } };
+	/** Replaces the agent binary with the controller's build of `version`, checked against `sha256` (keyed x64 and arm64), then restarts. */
+	"agent.update": { params: { version: string; sha256: Record<string, string> }; result: { version: string } };
 	"snapshot.refresh": { params: Record<string, never>; result: { ok: true } };
 	"stack.validate": { params: StackFilesParams; result: { ok: boolean; output: string } };
 	"stack.read": { params: { project: string }; result: { directory: string; file: string; compose: string; env: string } };
@@ -216,6 +221,9 @@ export interface Methods {
 	"firewall.confirm": { params: { token: string }; result: { confirmed: boolean } };
 	"firewall.disable": { params: Record<string, never>; result: { ok: true } };
 	"firewall.revert": { params: { token: string }; result: { reverted: boolean } };
+	"system.check": { params: { refresh: boolean }; result: SystemReport };
+	"system.upgrade": { params: { stream: string }; result: { ok: true } };
+	"system.reboot": { params: Record<string, never>; result: { ok: true } };
 	"stack.run": {
 		params: StackFilesParams & {
 			stream: string;
@@ -309,6 +317,32 @@ export interface MdArray {
 	members: string[];
 }
 
+export type PackageManager = "apt" | "dnf" | "yum" | "zypper" | "pacman" | "apk";
+
+export interface PackageUpdate {
+	name: string;
+	/** Installed version, when the package manager says. */
+	current: string | null;
+	available: string;
+	repo: string | null;
+	/** Comes from a security repository. Only apt tells. */
+	security: boolean;
+}
+
+/** Operating system packages that can be upgraded on a host. */
+export interface SystemReport {
+	checkedAt: number;
+	manager: PackageManager | null;
+	packages: PackageUpdate[];
+	/** Null when the host gives no way to tell. */
+	rebootRequired: boolean | null;
+	/** The agent runs as root, so it may upgrade and reboot. */
+	permitted: boolean;
+	/** An upgrade runs on the host right now, possibly started before the agent restarted. */
+	upgrading: boolean;
+	error: string | null;
+}
+
 export interface StorageReport {
 	takenAt: number;
 	smartctl: "ok" | "missing" | "error";
@@ -327,13 +361,31 @@ export type AgentMessage =
 	| { type: "metrics"; samples: MetricsSample[] }
 	| { type: "disk"; disk: DiskUsage }
 	| { type: "storage"; storage: StorageReport }
+	| { type: "system"; system: SystemReport }
 	| { type: "firewall"; event: "reverted" | "restored" | "error"; detail: string }
 	| { type: "ping" };
 
-export type ControllerMessage = { type: "req"; id: number; method: Method; params: unknown } | { type: "pong" } | { type: "welcome"; hostId: number };
+export type ControllerMessage =
+	| { type: "req"; id: number; method: Method; params: unknown }
+	| { type: "pong" }
+	| { type: "welcome"; hostId: number }
+	| { type: "stream.input"; stream: string; data: string }
+	| { type: "stream.resize"; stream: string; cols: number; rows: number };
 
-const AGENT_TYPES = new Set(["hello", "snapshot", "event", "res", "stream", "stream.end", "metrics", "disk", "storage", "firewall", "ping"]);
-const CONTROLLER_TYPES = new Set(["req", "pong", "welcome"]);
+/** Terminal sizes are kept to what a screen can show, so a bad value cannot make the shell allocate much. */
+export const MAX_CONSOLE_COLS = 500;
+export const MAX_CONSOLE_ROWS = 200;
+export const MAX_CONSOLE_INPUT = 64 * 1024;
+
+export function consoleSize(cols: unknown, rows: unknown): { cols: number; rows: number } | null {
+	const c = Number(cols);
+	const r = Number(rows);
+	if (!Number.isInteger(c) || !Number.isInteger(r) || c < 1 || r < 1 || c > MAX_CONSOLE_COLS || r > MAX_CONSOLE_ROWS) return null;
+	return { cols: c, rows: r };
+}
+
+const AGENT_TYPES = new Set(["hello", "snapshot", "event", "res", "stream", "stream.end", "metrics", "disk", "storage", "system", "firewall", "ping"]);
+const CONTROLLER_TYPES = new Set(["req", "pong", "welcome", "stream.input", "stream.resize"]);
 
 function parse(raw: string | Buffer, types: Set<string>): Record<string, unknown> | null {
 	let value: unknown;
@@ -384,6 +436,10 @@ export function parseAgentMessage(raw: string | Buffer): AgentMessage | null {
 			if (typeof message.storage !== "object" || message.storage === null) return null;
 			if (!Array.isArray((message.storage as StorageReport).drives) || !Array.isArray((message.storage as StorageReport).arrays)) return null;
 			break;
+		case "system":
+			if (typeof message.system !== "object" || message.system === null) return null;
+			if (!Array.isArray((message.system as SystemReport).packages) || (message.system as SystemReport).packages.length > 20_000) return null;
+			break;
 	}
 	return message as unknown as AgentMessage;
 }
@@ -393,6 +449,9 @@ export function parseControllerMessage(raw: string | Buffer): ControllerMessage 
 	if (message === null) return null;
 	if (message.type === "req" && (typeof message.id !== "number" || typeof message.method !== "string")) return null;
 	if (message.type === "welcome" && typeof message.hostId !== "number") return null;
+	if (message.type === "stream.input" && (typeof message.stream !== "string" || typeof message.data !== "string" || message.data.length > MAX_CONSOLE_INPUT))
+		return null;
+	if (message.type === "stream.resize" && (typeof message.stream !== "string" || consoleSize(message.cols, message.rows) === null)) return null;
 	return message as unknown as ControllerMessage;
 }
 
@@ -401,10 +460,14 @@ export type BrowserMessage =
 	| { type: "auth"; csrf: string }
 	| { type: "watch"; topics: string[] }
 	| { type: "logs.open"; host: number; container: string; tail: number }
-	| { type: "logs.close"; stream: string };
+	| { type: "logs.close"; stream: string }
+	| { type: "console.open"; host: number; container: string; cols: number; rows: number }
+	| { type: "console.input"; stream: string; data: string }
+	| { type: "console.resize"; stream: string; cols: number; rows: number }
+	| { type: "console.close"; stream: string };
 
 export function parseBrowserMessage(raw: string | Buffer): BrowserMessage | null {
-	const message = parse(raw, new Set(["auth", "watch", "logs.open", "logs.close"]));
+	const message = parse(raw, new Set(["auth", "watch", "logs.open", "logs.close", "console.open", "console.input", "console.resize", "console.close"]));
 	if (message === null) return null;
 	if (message.type === "auth") {
 		if (typeof message.csrf !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(message.csrf)) return null;
@@ -412,6 +475,12 @@ export function parseBrowserMessage(raw: string | Buffer): BrowserMessage | null
 		if (!Array.isArray(message.topics) || message.topics.length > 50 || !message.topics.every((t) => typeof t === "string" && t.length <= 100)) return null;
 	} else if (message.type === "logs.open") {
 		if (typeof message.host !== "number" || typeof message.container !== "string" || typeof message.tail !== "number") return null;
+	} else if (message.type === "console.open") {
+		if (typeof message.host !== "number" || typeof message.container !== "string" || consoleSize(message.cols, message.rows) === null) return null;
+	} else if (message.type === "console.input") {
+		if (typeof message.stream !== "string" || typeof message.data !== "string" || message.data.length > MAX_CONSOLE_INPUT) return null;
+	} else if (message.type === "console.resize") {
+		if (typeof message.stream !== "string" || consoleSize(message.cols, message.rows) === null) return null;
 	} else if (typeof message.stream !== "string") return null;
 	return message as unknown as BrowserMessage;
 }

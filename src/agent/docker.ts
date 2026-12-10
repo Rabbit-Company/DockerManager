@@ -211,6 +211,30 @@ export class RuntimeClient {
 		return response;
 	}
 
+	/** The request path with the API version, for connections made by hand such as an exec console. */
+	apiPath(path: string, query?: Record<string, string | number | boolean>): string {
+		return this.url(path, query).slice("http://localhost".length);
+	}
+
+	async postJson<T = Json>(path: string, body: unknown, query?: Record<string, string | number | boolean>): Promise<T> {
+		const response = await fetch(this.url(path, query), {
+			method: "POST",
+			unix: this.socket,
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		} as RequestInit);
+		if (response.status >= 400) {
+			let message = `POST ${path} failed with ${response.status}`;
+			try {
+				const data = (await response.json()) as Json;
+				if (typeof data.message === "string") message = data.message;
+			} catch {}
+			throw new RuntimeError(response.status, message);
+		}
+		const text = await response.text();
+		return (text ? JSON.parse(text) : {}) as T;
+	}
+
 	async json<T = Json>(path: string, query?: Record<string, string | number | boolean>): Promise<T> {
 		return (await (await this.request("GET", path, query)).json()) as T;
 	}

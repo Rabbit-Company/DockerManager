@@ -20,6 +20,8 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 - Hosts join with a one time command (`curl ... | sudo sh`) that installs the agent as a systemd service
 - Docker and Podman, rootful or rootless, detected on their own
 - Start, stop, restart and remove containers, follow their logs live
+- Open a shell in a running container from the browser, with every session in the audit log
+- List and install operating system updates and reboot hosts
 - Container details: health, restarts, image, ports with their bind address, mounts, networks and environment variable names (never their values)
 - Published ports marked public or local, and every program listening on the host
 
@@ -141,6 +143,34 @@ The agent finds the socket at `/var/run/docker.sock`, `/run/podman/podman.sock` 
 
 If the controller uses a certificate from a private CA, point the agent at it with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`.
 
+## Upgrading
+
+Update the controller first, then the agents. An agent older than the controller keeps working, but features that need the new agent stay unavailable until it is updated. The release notes say when agents need an update.
+
+### Controller
+
+Back up `/var/lib/dockermanager`, or the `data` volume with Docker, before you update. Database changes run on their own when the new version starts.
+
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.3.0` to pick a release.
+- **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
+- **From source:** `git pull`, `bun install`, then restart it.
+
+The controller carries the agent binaries of its own version, so once it is updated the agents can fetch the new one from it.
+
+### Agents
+
+Hosts whose agent is older than the controller say "agent update available" on the Datacenter page. Their Settings tab has an **Update agent** button: the agent downloads the controller's build for its architecture, checks it against the controller's SHA-256 and that it starts and reports the right version, replaces itself and restarts. The host is offline for a few seconds and containers keep running. The agent waits while a deploy, backup, restore or system upgrade runs on the host.
+
+Agents before 0.3.0 cannot update themselves, and neither can an agent that runs outside the installed service. Update those once with this command on the host, the same for every host:
+
+```bash
+curl -fsSL https://docker.example.com/install.sh | sudo sh -s -- --update
+```
+
+It downloads the agent of the controller's version for the host's architecture, replaces the binary and restarts the service. The host keeps its enrollment, so no join command is needed.
+
+An agent run from a source checkout updates with `git pull` and a restart of `bun run agent`.
+
 ## Metrics
 
 The agent samples every 10 seconds, also while the controller is unreachable. It keeps up to two hours of samples and sends them when it reconnects.
@@ -155,6 +185,24 @@ The controller keeps raw samples for 24 hours, minute averages for 14 days and h
 ## Storage health
 
 The Storage tab shows each NVMe controller's SMART health, temperature, spare capacity, rated life used, media errors, lifetime writes and power-on hours. It also shows Linux MD RAID member counts and rebuild activity. The agent checks every five minutes. The Alerts page can notify you when a mirror is degraded, SMART reports trouble, drive wear reaches 90% or health cannot be read. Install `smartmontools` on each host and run the agent as root to read the drives. SMART data helps identify trouble but cannot predict every failure, so keep separate backups.
+
+## Container console
+
+The Console button of a running container opens a terminal in the browser. The agent starts bash, ash or sh, whichever the image has, as the container's default user, through the same exec API `docker exec -it` uses. Images without a shell, such as distroless ones, say so and end.
+
+- Only the browser that opened a console can type into it
+- Opening and closing are recorded in the audit log, with how long the session lasted
+- A session closes after 30 minutes without input, and at most 10 can be open on a host
+- Closing the tab or losing the connection ends the shell
+
+## System updates
+
+The System tab of a host lists operating system packages that can be upgraded, with security updates first on apt hosts. The agent looks every six hours without changing anything; Check now refreshes the package lists first. Upgrade all installs everything without prompts (apt keeps your changed config files), and the output streams to the browser. Hosts with updates or a pending reboot also show on the Updates page.
+
+- Supported: apt, dnf, yum, zypper, pacman (`checkupdates` from `pacman-contrib` is used when installed) and apk
+- Upgrades run in their own systemd unit, `dockermanager-system-upgrade`, so a restart of the agent or of Docker during the upgrade does not cut it off. Its output is also kept in `/var/log/dockermanager/system-upgrade.log`
+- The tab says when a reboot is needed (Debian and Ubuntu's `/var/run/reboot-required`, `needs-restarting -r`, `zypper needs-rebooting`, or a replaced kernel) and has a Reboot button that asks first
+- Upgrading and rebooting need the agent to run as root, as the installed service does
 
 ## Stacks
 
@@ -289,7 +337,7 @@ Put the controller behind HTTPS. Over plain HTTP the agent secret and session co
 bun test                          # in-memory SQLite, includes an end to end test with a fake Docker engine
 TEST_DATABASE=postgres bun test   # the same on PGlite
 bunx tsc --noEmit -p .
-bunx prettier --write src tests scripts
+bun run format                    # bun fmt, with the settings in .prettierrc.json
 bun run build                     # dist/controller, dist/agent-linux-x64, dist/agent-linux-arm64
 ```
 
