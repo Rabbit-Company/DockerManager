@@ -1,5 +1,5 @@
 export const APP_NAME = "DockerManager";
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 
 /** True when version a is older than b, comparing the numbers of x.y.z and ignoring anything after them. */
 export function isOlderVersion(a: string, b: string): boolean {
@@ -13,6 +13,13 @@ export function isOlderVersion(a: string, b: string): boolean {
 
 /** Agents from this version on can replace themselves when the controller asks. */
 export const SELF_UPDATE_SINCE = "0.3.0";
+
+/** Agents from this version on can run a service on its own, for scheduled runs, and leave it out of deploys. */
+export const SCHEDULED_RUNS_SINCE = "0.5.0";
+
+export function canRunScheduled(agentVersion: string | null | undefined): boolean {
+	return typeof agentVersion === "string" && /^v?\d+\.\d+\.\d+/.test(agentVersion) && !isOlderVersion(agentVersion, SCHEDULED_RUNS_SINCE);
+}
 
 export function canSelfUpdate(agentVersion: string | null | undefined): boolean {
 	return typeof agentVersion === "string" && /^v?\d+\.\d+\.\d+/.test(agentVersion) && !isOlderVersion(agentVersion, SELF_UPDATE_SINCE);

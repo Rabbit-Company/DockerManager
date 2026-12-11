@@ -8,12 +8,13 @@ import { html, type SafeHtml } from "../html.ts";
 import { containerTable, groupByProject, type HostView } from "./hosts.ts";
 import { jobOutputPanel } from "./jobs.ts";
 
-export type StackTab = "editor" | "services" | "updates" | "backups" | "history" | "settings";
+export type StackTab = "editor" | "services" | "updates" | "backups" | "schedule" | "history" | "settings";
 const TABS: [StackTab, string][] = [
 	["editor", "Editor"],
 	["services", "Services"],
 	["updates", "Updates"],
 	["backups", "Backups"],
+	["schedule", "Schedule"],
 	["history", "History"],
 	["settings", "Settings"],
 ];
@@ -26,10 +27,15 @@ export function projectContainers(view: HostView, name: string): ContainerSummar
 	return (view.snapshot?.containers ?? []).filter((c) => c.project === name);
 }
 
-export function stackState(stack: Stack, containers: ContainerSummary[], online: boolean): { tone: "ok" | "warn" | "bad" | "idle"; label: string } {
+export function stackState(
+	stack: Stack,
+	containers: ContainerSummary[],
+	online: boolean,
+	scheduledOnly = false,
+): { tone: "ok" | "warn" | "bad" | "idle"; label: string } {
 	if (!online) return { tone: "idle", label: "Unknown, agent offline" };
 	const running = containers.filter((c) => c.state === "running").length;
-	if (containers.length === 0) return { tone: "idle", label: stack.deployedVersion === null ? "Not deployed" : "Down" };
+	if (containers.length === 0) return { tone: "idle", label: stack.deployedVersion === null ? "Not deployed" : scheduledOnly ? "Runs on a schedule" : "Down" };
 	if (containers.some((c) => c.state === "restarting")) return { tone: "bad", label: "Restarting" };
 	if (running === containers.length) return { tone: "ok", label: `Running ${running}/${containers.length}` };
 	if (running === 0) return { tone: "idle", label: "Stopped" };
@@ -61,6 +67,7 @@ const ACTION_LABEL: Record<string, string> = {
 	restart: "Restart",
 	down: "Take down",
 	pull: "Pull images",
+	run: "Run",
 };
 
 function actionForm(stack: Stack, action: string, label: string, csrf: string, tone = "", small = false): SafeHtml {
@@ -82,7 +89,14 @@ export function stackActions(stack: Stack, containers: ContainerSummary[], csrf:
 		<a class="button" href="/hosts/${stack.hostId}/stacks/${stack.id}/transfer">Transfer</a>`;
 }
 
-export function stacksTab(view: HostView, stacks: Stack[], csrf: string, updateCounts: Map<number, number | null> = new Map()): SafeHtml {
+export function stacksTab(
+	view: HostView,
+	stacks: Stack[],
+	csrf: string,
+	updateCounts: Map<number, number | null> = new Map(),
+	/** Stacks with a run schedule, true for those whose only service runs on it. */
+	scheduled: ReadonlyMap<number, boolean> = new Map(),
+): SafeHtml {
 	const managed = new Set(stacks.map((s) => s.name));
 	const unmanaged = groupByProject(view.snapshot?.containers ?? []).filter((g) => g.name !== null && !managed.has(g.name));
 	return html`<div class="section-head">
@@ -115,7 +129,13 @@ export function stacksTab(view: HostView, stacks: Stack[], csrf: string, updateC
 											<a class="strong" href="/hosts/${view.host.id}/stacks/${stack.id}">${stack.name}</a
 											>${stack.adopted ? html` <span class="chip">adopted</span>` : ""}${stack.movedTo !== null ? html` <span class="chip">transferred</span>` : ""}
 										</td>
-										<td>${stateBadge(stackState(stack, containers, view.online))}</td>
+										<td>
+											${stateBadge(stackState(stack, containers, view.online, scheduled.get(stack.id) === true))}${
+												scheduled.get(stack.id) === false
+													? html` <a class="chip chip-link" href="/hosts/${view.host.id}/stacks/${stack.id}?tab=schedule">scheduled</a>`
+													: ""
+											}
+										</td>
 										<td class="hide-sm nowrap">v${stack.currentVersion} ${versionNote(stack)}</td>
 										<td class="hide-sm">
 											${(() => {
@@ -299,9 +319,16 @@ function updatesNote(stack: Stack, count: number | null): SafeHtml {
 	return html`<strong><a href="/hosts/${stack.hostId}/stacks/${stack.id}?tab=updates">${count} available</a></strong>`;
 }
 
-export function stackSummary(view: HostView, stack: Stack, containers: ContainerSummary[], lastDeploy: Deploy | null, updates: number | null = null): SafeHtml {
+export function stackSummary(
+	view: HostView,
+	stack: Stack,
+	containers: ContainerSummary[],
+	lastDeploy: Deploy | null,
+	updates: number | null = null,
+	scheduledOnly = false,
+): SafeHtml {
 	return html`<section class="summary cols-4" aria-label="Summary">
-		<div class="summary-item"><span>Status</span>${stateBadge(stackState(stack, containers, view.online))}</div>
+		<div class="summary-item"><span>Status</span>${stateBadge(stackState(stack, containers, view.online, scheduledOnly))}</div>
 		<div class="summary-item"><span>Version</span><strong>v${stack.currentVersion}</strong>${versionNote(stack)}</div>
 		<div class="summary-item">
 			<span>Last change</span>
@@ -332,6 +359,9 @@ export function stackPage(input: {
 	updates?: SafeHtml;
 	updateCount?: number | null;
 	backups?: SafeHtml;
+	schedule?: SafeHtml;
+	/** Every service of the stack only runs on a schedule, so having no containers is normal. */
+	scheduledOnly?: boolean;
 	/** Set when the stack was transferred: where the new copy is. */
 	moved?: { stackId: number; hostName: string } | null;
 }): SafeHtml {
@@ -354,13 +384,17 @@ export function stackPage(input: {
 		body = input.updates ?? html``;
 	} else if (tab === "backups") {
 		body = input.backups ?? html``;
+	} else if (tab === "schedule") {
+		body = input.schedule ?? html``;
 	} else if (tab === "settings") {
 		body = settingsTab(stack, input.csrf);
 	} else {
 		body = input.editor ?? html``;
 	}
 	const live = html`${movedNotice}
-		<div data-live="stack">${stackSummary(view, stack, input.containers, input.lastDeploy, input.updateCount ?? null)} ${stackTabs(stack, tab)}</div>`;
+		<div data-live="stack">
+			${stackSummary(view, stack, input.containers, input.lastDeploy, input.updateCount ?? null, input.scheduledOnly ?? false)} ${stackTabs(stack, tab)}
+		</div>`;
 	return tab === "editor"
 		? html`${live}${body}`
 		: html`${live}
@@ -400,7 +434,9 @@ function historyTab(stack: Stack, versions: Omit<StackVersion, "compose" | "env"
 												>${ACTION_LABEL[d.action]}${d.version ? ` v${d.version}` : ""}</a
 											>
 											${deployStatusBadge(d.status)}
-											<span class="muted small" title="${dateTime(d.startedAt)}">${ago(d.startedAt)}${d.username ? ` by ${d.username}` : ""}</span>
+											<span class="muted small" title="${dateTime(d.startedAt)}"
+												>${ago(d.startedAt)}${d.username ? ` by ${d.username}` : d.action === "run" ? " on its schedule" : ""}</span
+											>
 										</div>
 									</li>`,
 							)}
@@ -494,7 +530,10 @@ export function deployPage(input: { stack: Stack; deploy: Deploy; output: string
 			<div class="summary-item"><span>Result</span>${deployStatusBadge(deploy.status)}</div>
 			<div class="summary-item"><span>Action</span><strong>${ACTION_LABEL[deploy.action]}${deploy.version ? ` v${deploy.version}` : ""}</strong></div>
 			<div class="summary-item">
-				<span>Started</span><strong title="${dateTime(deploy.startedAt)}">${ago(deploy.startedAt)}${deploy.username ? ` by ${deploy.username}` : ""}</strong>
+				<span>Started</span
+				><strong title="${dateTime(deploy.startedAt)}"
+					>${ago(deploy.startedAt)}${deploy.username ? ` by ${deploy.username}` : deploy.action === "run" ? " on its schedule" : ""}</strong
+				>
 			</div>
 			<div class="summary-item"><span>Took</span><strong>${seconds === null ? "still running" : `${seconds} s`}</strong></div>
 		</section>

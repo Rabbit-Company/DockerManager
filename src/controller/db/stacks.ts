@@ -26,7 +26,7 @@ export interface StackVersion {
 	createdAt: string;
 }
 
-export type DeployAction = "deploy" | "upgrade" | "start" | "stop" | "restart" | "down" | "pull";
+export type DeployAction = "deploy" | "upgrade" | "start" | "stop" | "restart" | "down" | "pull" | "run";
 export const DEPLOY_ACTIONS: readonly DeployAction[] = ["deploy", "start", "stop", "restart", "down", "pull"];
 export type DeployStatus = "running" | "ok" | "failed" | "interrupted";
 
@@ -220,6 +220,16 @@ export async function listDeploys(stackId: number, limit = 20): Promise<Deploy[]
 		SELECT d.id, d.stack_id, d.version, d.action, d.status, '' AS output, u.username, d.started_at, d.finished_at
 		FROM stack_deploys d LEFT JOIN users u ON u.id = d.user_id
 		WHERE d.stack_id = ${stackId}
+		ORDER BY d.id DESC
+		LIMIT ${limit}`;
+	return rows.map(toDeploy);
+}
+
+export async function listRuns(stackId: number, limit = 10): Promise<Deploy[]> {
+	const rows = await sql`
+		SELECT d.id, d.stack_id, d.version, d.action, d.status, '' AS output, u.username, d.started_at, d.finished_at
+		FROM stack_deploys d LEFT JOIN users u ON u.id = d.user_id
+		WHERE d.stack_id = ${stackId} AND d.action = 'run'
 		ORDER BY d.id DESC
 		LIMIT ${limit}`;
 	return rows.map(toDeploy);

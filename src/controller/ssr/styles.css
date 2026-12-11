@@ -747,6 +747,10 @@ button.link:hover {
 	margin: 0;
 }
 
+.actions .push-end {
+	margin-left: auto;
+}
+
 td.right .actions {
 	justify-content: flex-end;
 	flex-wrap: nowrap;

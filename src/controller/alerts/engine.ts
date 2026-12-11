@@ -302,6 +302,16 @@ export class Alerting {
 	}): Promise<void> {
 		if (run.ok) return;
 		const host = (await listHosts()).find((h) => h.id === run.stack.hostId)?.name ?? "host";
+		if (run.action === "run") {
+			await this.event("run_failed", {
+				target: `deploy:${run.deployId}`,
+				hostId: run.stack.hostId,
+				title: `${host}: scheduled run of ${run.stack.name} failed`,
+				detail: run.error,
+				link: this.link(`/hosts/${run.stack.hostId}/stacks/${run.stack.id}/deploys/${run.deployId}`),
+			});
+			return;
+		}
 		const verb = run.action === "upgrade" ? "Update" : run.action === "deploy" ? "Deploy" : `${run.action[0]!.toUpperCase()}${run.action.slice(1)}`;
 		await this.event("deploy_failed", {
 			target: `deploy:${run.deployId}`,

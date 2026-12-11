@@ -1,5 +1,11 @@
 import type { Web } from "@rabbit-company/web";
-import { checkCompose, checkStackName, COMPOSE_TEMPLATE, hasErrors, parseEnv } from "../../../shared/compose.ts";
+import { checkCompose, checkStackName, COMPOSE_TEMPLATE, hasErrors, parseEnv, serviceNames } from "../../../shared/compose.ts";
+import { canRunScheduled, SCHEDULED_RUNS_SINCE } from "../../../shared/version.ts";
+import { deleteSchedule, getSchedule, MAX_TIMEOUT_MINUTES, saveSchedule, type RunSchedule } from "../../db/schedules.ts";
+import { checkSchedule, nextRun } from "../../lib/schedule.ts";
+import type { ScheduledRuns } from "../../schedules.ts";
+import { scheduleTab } from "../../ssr/pages/schedules.ts";
+import { dateTime } from "../../ssr/format.ts";
 import { checkCsrf, clientIp, field, formData, NO_STORE, page, redirect, type Auth } from "../../auth.ts";
 import { audit } from "../../db/audit.ts";
 import { getHost, type Host } from "../../db/hosts.ts";
@@ -12,6 +18,7 @@ import {
 	getStack,
 	getVersion,
 	listDeploys,
+	listRuns,
 	listStacks,
 	listVersions,
 	saveVersion,
@@ -76,7 +83,25 @@ function checkEnv(env: string): string | null {
 	return errors.length > 0 ? `${errors[0]!.message} Use KEY=value, one per line.` : null;
 }
 
-export function stackRoutes(app: Web<AppState>, hub: Hub, deployments: Deployments, updates: Updates, backups: Backups): void {
+function describeNext(schedule: RunSchedule): string {
+	return schedule.nextRunAt ? `next on ${dateTime(schedule.nextRunAt)}` : "never on this schedule";
+}
+
+/** True when every service of the compose file only runs on the schedule, so a deployed stack normally has no containers. */
+export function onlyScheduled(schedule: RunSchedule | null, compose: string): boolean {
+	if (!schedule?.skipOnDeploy) return false;
+	const services = serviceNames(compose);
+	return services.length > 0 && services.every((service) => service === schedule.service);
+}
+
+export function stackRoutes(app: Web<AppState>, hub: Hub, deployments: Deployments, updates: Updates, backups: Backups, scheduledRuns: ScheduledRuns): void {
+	function agentNote(hostId: number): string | null {
+		const version = hub.facts(hostId)?.agentVersion;
+		return version && !canRunScheduled(version)
+			? `The agent on this host runs ${version}. Scheduled runs need ${SCHEDULED_RUNS_SINCE} or newer, so update the agent on the host page first.`
+			: null;
+	}
+
 	async function render(
 		auth: Auth,
 		options: { title: string; crumbs: Crumb[]; hostId: number; watch?: string[]; actions?: SafeHtml; flash?: Flash | null; editor?: boolean },
@@ -255,6 +280,8 @@ export function stackRoutes(app: Web<AppState>, hub: Hub, deployments: Deploymen
 		const containers = projectContainers(view, stack.name);
 		const [lastDeploy] = await listDeploys(stack.id, 1);
 		const serviceUpdates = await updates.forStack(stack);
+		const schedule = await getSchedule(stack.id);
+		const current = schedule || tab === "schedule" ? await getVersion(stack.id, stack.currentVersion) : null;
 		const updateCount = serviceUpdates.some((u) => u.checkedAt !== null) ? countUpdates(serviceUpdates) : null;
 		let editor: SafeHtml | undefined;
 		if (tab === "editor") {
@@ -293,6 +320,19 @@ export function stackRoutes(app: Web<AppState>, hub: Hub, deployments: Deploymen
 				versions: tab === "history" ? await listVersions(stack.id) : undefined,
 				deploys: tab === "history" ? await listDeploys(stack.id, 30) : undefined,
 				updateCount,
+				scheduledOnly: onlyScheduled(schedule, current?.compose ?? ""),
+				schedule:
+					tab === "schedule"
+						? scheduleTab({
+								stack,
+								schedule,
+								services: serviceNames(current?.compose ?? ""),
+								runs: await listRuns(stack.id),
+								csrf: auth.session.csrf,
+								busy: deployments.busy(stack.id) !== null,
+								agentNote: agentNote(host.id),
+							})
+						: undefined,
 				backups:
 					tab === "backups"
 						? backupsTab({
@@ -386,6 +426,63 @@ export function stackRoutes(app: Web<AppState>, hub: Hub, deployments: Deploymen
 		const action = field(form, "action") as DeployAction;
 		if (!DEPLOY_ACTIONS.includes(action)) throw notFound("Unknown action.");
 		return startAction(auth, ctx, stack, action);
+	});
+
+	app.post("/hosts/:id/stacks/:sid/schedule", async (ctx) => {
+		const auth = await requireAuth(ctx);
+		if (auth instanceof Response) return auth;
+		const form = await formData(ctx);
+		checkCsrf(auth, form);
+		const { stack } = await loadStack(ctx);
+		const back = `/hosts/${stack.hostId}/stacks/${stack.id}?tab=schedule`;
+		const intent = field(form, "intent");
+		if (intent === "remove") {
+			await deleteSchedule(stack.id);
+			await audit({ userId: auth.user.id, hostId: stack.hostId, action: "stack.schedule.remove", target: stack.name, ip: clientIp(ctx) });
+			flash(auth, { kind: "ok", text: "Removed the schedule. Deploy the stack to start the service with the others again." });
+			return redirect(back);
+		}
+		const version = await getVersion(stack.id, stack.currentVersion);
+		const service = field(form, "service").trim();
+		const previous = await getSchedule(stack.id);
+		if (!serviceNames(version?.compose ?? "").includes(service) && service !== previous?.service) {
+			flash(auth, { kind: "error", text: "Choose a service of this stack." });
+			return redirect(back);
+		}
+		const preset = field(form, "preset");
+		const checked = checkSchedule(preset === "custom" ? field(form, "cron") : preset);
+		if (!checked.ok) {
+			flash(auth, { kind: "error", text: `The schedule cannot be used. ${checked.error}` });
+			return redirect(back);
+		}
+		const enabled = field(form, "enabled") === "1";
+		const schedule: RunSchedule = {
+			stackId: stack.id,
+			service,
+			schedule: checked.value,
+			timeoutMinutes: Math.max(1, Math.min(MAX_TIMEOUT_MINUTES, Math.floor(Number(field(form, "timeout")) || 120))),
+			skipOnDeploy: field(form, "skip_on_deploy") === "1",
+			enabled,
+			nextRunAt: enabled ? (nextRun(checked.value)?.toISOString() ?? null) : null,
+		};
+		await saveSchedule(schedule);
+		await audit({ userId: auth.user.id, hostId: stack.hostId, action: "stack.schedule", target: `${stack.name} ${service}`, ip: clientIp(ctx) });
+		if (intent === "run") {
+			try {
+				const id = await scheduledRuns.run(stack, schedule, { id: auth.user.id, ip: clientIp(ctx) });
+				return redirect(`/hosts/${stack.hostId}/stacks/${stack.id}/deploys/${id}`);
+			} catch (err) {
+				if (err instanceof ApiError && err.status !== 409 && err.status !== 400) throw err;
+				flash(auth, { kind: "error", text: (err as Error).message });
+				return redirect(back);
+			}
+		}
+		const changedSkip = previous?.skipOnDeploy !== schedule.skipOnDeploy && stack.deployedVersion !== null;
+		flash(auth, {
+			kind: "ok",
+			text: `${enabled ? `Saved. ${service} runs ${describeNext(schedule)}.` : "Saved. Scheduled runs are paused."}${changedSkip ? " Deploy the stack to apply the change to deploys." : ""}`,
+		});
+		return redirect(back);
 	});
 
 	app.get("/hosts/:id/stacks/:sid/versions/:n", async (ctx) => {

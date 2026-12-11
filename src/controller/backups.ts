@@ -26,6 +26,7 @@ import {
 	type Plan,
 } from "./db/backups.ts";
 import { getHost } from "./db/hosts.ts";
+import { handOverSchedule, skippedServices } from "./db/schedules.ts";
 import { createStack, findStack, getStack, getVersion, setDeployed, setDirectory, setMovedTo, type Stack, type StackVersion } from "./db/stacks.ts";
 import type { Deployments } from "./deployments.ts";
 import type { Hub } from "./hub.ts";
@@ -252,9 +253,18 @@ export class Backups {
 				if (!target) throw new Error("The target stack was removed.");
 				job.append("Starting the target and checking container health\n");
 				targetStartAttempted = true;
+				const skipServices = await skippedServices(source.id);
 				await this.stackJob(
 					targetHostId,
-					{ name: target.name, directory: target.directory, file: target.file, compose: version.compose, env: version.env, action: "deploy" },
+					{
+						name: target.name,
+						directory: target.directory,
+						file: target.file,
+						compose: version.compose,
+						env: version.env,
+						action: "deploy",
+						...(skipServices.length > 0 ? { skipServices } : {}),
+					},
 					job.append,
 				);
 				await this.hub.request(targetHostId, "snapshot.refresh", {});
@@ -273,6 +283,7 @@ export class Backups {
 				await setDeployed(source.id, null);
 				await setMovedTo(source.id, targetStackId);
 				const handed = await handOverStack(source.id, targetStackId);
+				if (await handOverSchedule(source.id, targetStackId)) job.append("The run schedule now belongs to the stack on the new host.\n");
 				job.append(
 					handed.plan
 						? "The backup plan and update settings now belong to the stack on the new host.\n"

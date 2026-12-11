@@ -5,7 +5,7 @@ import { checkCsrf, clientIp, field, formData, NO_STORE, page, redirect, safeNex
 import { config } from "../../config.ts";
 import { audit, listAudit } from "../../db/audit.ts";
 import { HOST_TARGET, isRange, MIN_WINDOW, readSeries, readWindow } from "../../db/metrics.ts";
-import { listAllStacks, listStacks, type Stack } from "../../db/stacks.ts";
+import { getVersion, listAllStacks, listStacks, type Stack } from "../../db/stacks.ts";
 import { countUpdates } from "../../ssr/pages/updates.ts";
 import type { Updates } from "../../updates.ts";
 import type { FirewallManager } from "../../firewall.ts";
@@ -34,6 +34,8 @@ import {
 import type { AppContext, AppState } from "../../types.ts";
 import { flash, hostView, intParam, popFlash, requireAuth, treeHosts } from "./common.ts";
 import { agentUpdateCommand } from "../api/agent.ts";
+import { getSchedule } from "../../db/schedules.ts";
+import { onlyScheduled } from "./stacks.ts";
 import { updateAgent } from "../../agent-update.ts";
 import { ApiError } from "../../lib/errors.ts";
 import { randomToken } from "../../lib/crypto.ts";
@@ -89,6 +91,16 @@ function failure(err: unknown): string {
 }
 
 export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firewall: FirewallManager, system: SystemUpdates): void {
+	async function scheduledStacks(stacks: Stack[]): Promise<Map<number, boolean>> {
+		const out = new Map<number, boolean>();
+		for (const stack of stacks) {
+			const schedule = await getSchedule(stack.id);
+			if (!schedule) continue;
+			out.set(stack.id, onlyScheduled(schedule, (await getVersion(stack.id, stack.currentVersion))?.compose ?? ""));
+		}
+		return out;
+	}
+
 	async function updateCounts(stacks: Stack[]): Promise<Map<number, number | null>> {
 		const out = new Map<number, number | null>();
 		for (const stack of stacks) {
@@ -191,7 +203,7 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 				updateCommand: agentUpdateCommand(),
 				body:
 					tab === "stacks"
-						? stacksTab(hostView(hub, host), stacks, auth.session.csrf, await updateCounts(stacks))
+						? stacksTab(hostView(hub, host), stacks, auth.session.csrf, await updateCounts(stacks), await scheduledStacks(stacks))
 						: tab === "firewall"
 							? await firewallBody(hub, firewall, host.id, auth.session.csrf)
 							: tab === "system"

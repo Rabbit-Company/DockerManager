@@ -444,6 +444,9 @@ export class AgentSession {
 					...stackFiles(params),
 					action: String(params.action ?? "") as StackAction,
 					healthTimeout: typeof params.healthTimeout === "number" ? params.healthTimeout : undefined,
+					service: typeof params.service === "string" ? params.service : undefined,
+					runTimeout: typeof params.runTimeout === "number" ? params.runTimeout : undefined,
+					skipServices: Array.isArray(params.skipServices) ? params.skipServices.map(String).slice(0, 100) : undefined,
 				});
 			default:
 				throw new Error(`Unknown method ${method}.`);

@@ -15,6 +15,7 @@ export type RuleId =
 	| "container_memory"
 	| "backup_failed"
 	| "deploy_failed"
+	| "run_failed"
 	| "update_available"
 	| "firewall_reverted"
 	| "system_updates"
@@ -79,6 +80,14 @@ export const RULES: RuleDefinition[] = [
 		id: "deploy_failed",
 		label: "Deploy or update failed",
 		help: "Including updates that were rolled back.",
+		severity: "critical",
+		threshold: null,
+		minutes: null,
+	},
+	{
+		id: "run_failed",
+		label: "Scheduled run failed",
+		help: "A service run on its schedule or by hand exited with an error, ran past its time limit or could not start.",
 		severity: "critical",
 		threshold: null,
 		minutes: null,

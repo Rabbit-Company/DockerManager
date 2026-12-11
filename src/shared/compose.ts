@@ -257,3 +257,14 @@ export function alwaysRestartServices(source: string): string[] {
 		return name !== null && isMap(pair.value) && pair.value.get("restart") === "always" ? [name] : [];
 	});
 }
+
+/** The names of the services in a compose file, in the order they appear. */
+export function serviceNames(source: string): string[] {
+	const root = parseDocument(source, { prettyErrors: false }).contents;
+	const services = isMap(root) ? root.get("services", true) : null;
+	if (!isMap(services)) return [];
+	return services.items.flatMap((pair) => {
+		const name = keyOf(pair);
+		return name !== null ? [name] : [];
+	});
+}

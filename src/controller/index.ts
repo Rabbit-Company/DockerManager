@@ -41,6 +41,7 @@ import { interruptRunningBackups } from "./db/backups.ts";
 import { assets, FAVICON } from "./ssr/assets.ts";
 import { errorPage } from "./ssr/pages/account.ts";
 import type { AppMiddleware, AppState } from "./types.ts";
+import { ScheduledRuns } from "./schedules.ts";
 
 const csp = (styleNonce: string | null) =>
 	[
@@ -133,6 +134,7 @@ export function createApp(
 	alerting: Alerting = new Alerting(hub, config.server.domain),
 	firewall: FirewallManager = new FirewallManager(hub),
 	system: SystemUpdates = new SystemUpdates(hub),
+	scheduledRuns: ScheduledRuns = new ScheduledRuns(hub, deployments),
 ): Web<AppState> {
 	firewall.onReverted = (hostId, detail) => void alerting.firewallReverted(hostId, detail).catch(() => {});
 	connectAlerts(alerting, deployments, backups, updates);
@@ -173,7 +175,7 @@ export function createApp(
 
 	agentRoutes(app, hub);
 	accountRoutes(app);
-	stackRoutes(app, hub, deployments, updates, backups);
+	stackRoutes(app, hub, deployments, updates, backups, scheduledRuns);
 	backupRoutes(app, hub, backups);
 	alertRoutes(app, hub, alerting);
 	firewallRoutes(app, hub, firewall);
@@ -207,8 +209,9 @@ if (import.meta.main) {
 	await updates.load();
 	const backups = new Backups(hub, deployments);
 	const alerting = new Alerting(hub, config.server.domain);
+	const scheduledRuns = new ScheduledRuns(hub, deployments);
 	setFiring(await countFiring());
-	const app = createApp(hub, deployments, updates, backups, alerting);
+	const app = createApp(hub, deployments, updates, backups, alerting, undefined, undefined, scheduledRuns);
 	server = await app.listen({
 		port: config.server.port,
 		hostname: config.server.hostname,
@@ -216,6 +219,7 @@ if (import.meta.main) {
 	});
 	if (await needsSetup()) setupToken();
 	const failed = (what: string) => (err: Error) => logger.error(`${what} failed: ${err.message}`);
+	scheduledRuns.start();
 	const timers = [
 		setInterval(() => void deleteExpiredSessions().catch(failed("Session cleanup")), 3_600_000),
 		setInterval(() => void store.flush().catch(failed("Writing metrics")), 2000),
@@ -238,6 +242,7 @@ if (import.meta.main) {
 	const shutdown = async (signal: string) => {
 		logger.info(`Received ${signal}, shutting down`);
 		for (const timer of timers) clearInterval(timer);
+		scheduledRuns.stop();
 		await store.flush().catch(() => {});
 		await (server as unknown as { stop(): Promise<void> }).stop();
 		await disconnect();

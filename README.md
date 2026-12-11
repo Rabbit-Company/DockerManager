@@ -39,6 +39,7 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 - Deploy, start, stop, restart, pull and take down with live output
 - Deploys wait for healthchecks and fail when a container is unhealthy, crashes or keeps restarting
 - Projects already running on a host can be adopted where they are
+- A service can run on a cron schedule instead of staying up, for backup and sync jobs, with its output, result and an alert when it fails
 
 **Image updates**
 
@@ -64,7 +65,7 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 
 **Alerts**
 
-- Offline hosts, high CPU or memory, full filesystems, degraded RAID, failing drives, unhealthy or crashed containers, failed backups and deploys, new image versions
+- Offline hosts, high CPU or memory, full filesystems, degraded RAID, failing drives, unhealthy or crashed containers, failed backups, deploys and scheduled runs, new image versions
 - Sent to ntfy, Discord, email or a signed webhook
 
 **Security**
@@ -150,7 +151,7 @@ Update the controller first, then the agents. An agent older than the controller
 
 Back up `/var/lib/dockermanager`, or the `data` volume with Docker, before you update. Database changes run on their own when the new version starts.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.4.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.5.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -219,6 +220,19 @@ The editor checks the file while you type: valid YAML, a services map, an image 
 
 Projects started by hand appear under "Running projects not managed here" on the Stacks tab. Adopting one works when it uses a single compose file, because the agent finds the file through the labels compose puts on its containers. Removing a stack can take it down first and, for stacks the controller created, delete their folder. Adopted folders are never deleted.
 
+### Scheduled runs
+
+A service that does a job and exits, such as an rclone sync or a database export, can run on a schedule instead of from the host's crontab. Open the stack, choose **Schedule**, pick the service, a schedule and a time limit. The controller checks for due runs on every minute boundary with Bun's cron, in its time zone, and the agent runs:
+
+```sh
+docker compose run --rm -T --name <stack>-<service>-run-<id> <service>
+# or <stack>-run-<id> when the service has the stack's name
+```
+
+Each run is kept like a deploy, with its output, result and time taken, and shows under the stack's recent runs and history. **Run now** starts one by hand. A run still going after its time limit is stopped, its container removed, and it counts as failed. A failed run raises the Scheduled run failed alert. A run that is due while the host is offline or another job of the stack runs starts once they are free, once rather than for every missed time. Runs and deploys of one stack never overlap.
+
+With **Only run it on this schedule or by hand**, the default, deploys and updates leave the service out with `up --scale <service>=0`, so a deploy does not start an extra run. A stack whose only service runs on a schedule shows "Runs on a schedule" rather than "Down", and other stacks with a schedule are marked "scheduled" in the host's stack list. A transfer moves the schedule to the new copy. Scheduled runs need agent 0.5.0 or newer.
+
 ## Image updates
 
 Every few hours (`UPDATE_CHECK_HOURS`, default 6) the controller asks the registries about every image the stacks use, once per image for all hosts:
@@ -279,6 +293,7 @@ Every 30 seconds the controller looks at what the agents report. A condition has
 | Container crashed                      | a container of a deployed stack exited with an error, not stopped by a signal |
 | Container near its memory limit        | above 95% of its own limit for 5 minutes                                      |
 | Backup failed, deploy or update failed | once per run                                                                  |
+| Scheduled run failed                   | once per run                                                                  |
 | Image update available                 | once per new version                                                          |
 | Firewall rules undone                  | when new rules were not kept in time                                          |
 

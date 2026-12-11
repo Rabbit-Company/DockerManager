@@ -1,4 +1,6 @@
+import { canRunScheduled, SCHEDULED_RUNS_SINCE } from "../shared/version.ts";
 import { audit } from "./db/audit.ts";
+import { skippedServices } from "./db/schedules.ts";
 import { createDeploy, finishDeploy, getVersion, setDeployed, setDirectory, type DeployAction, type Stack } from "./db/stacks.ts";
 import type { Hub } from "./hub.ts";
 import { LiveJobs } from "./jobs.ts";
@@ -59,7 +61,13 @@ export class Deployments {
 		return this.jobs.wait(`deploy:${deployId}`);
 	}
 
-	async start(stack: Stack, action: DeployAction, user: { id: number | null; ip: string | null }, options: { healthTimeout?: number } = {}): Promise<number> {
+	async start(
+		stack: Stack,
+		action: DeployAction,
+		user: { id: number | null; ip: string | null },
+		options: { healthTimeout?: number; service?: string; runTimeout?: number } = {},
+	): Promise<number> {
+		if (action === "run" && !options.service) throw new ApiError(400, "bad_request", "Name the service to run.");
 		if (stack.movedTo !== null && action !== "stop" && action !== "down" && action !== "pull")
 			throw new ApiError(
 				409,
@@ -71,6 +79,7 @@ export class Deployments {
 		const writes = action === "deploy" || action === "upgrade";
 		const version = writes ? await getVersion(stack.id, stack.currentVersion) : null;
 		if (writes && !version) throw new ApiError(404, "not_found", "This stack has no saved version.");
+		const skipServices = writes ? await skippedServices(stack.id) : [];
 		const deployId = await createDeploy(stack.id, version?.number ?? null, action, user.id);
 		const key = `deploy:${deployId}`;
 		this.lock(stack.id, key);
@@ -100,6 +109,19 @@ export class Deployments {
 		};
 
 		try {
+			const agentVersion = this.hub.facts(stack.hostId)?.agentVersion;
+			const scheduledCapable = agentVersion === undefined || canRunScheduled(agentVersion);
+			if (action === "run" && !scheduledCapable)
+				throw new Error(
+					`The agent on this host runs ${agentVersion}. Running a single service needs ${SCHEDULED_RUNS_SINCE} or newer, so update the agent first.`,
+				);
+			if (action === "run") job.append(`Running ${options.service}${user.id === null ? " on its schedule" : ""}\n`);
+			if (skipServices.length > 0)
+				job.append(
+					scheduledCapable
+						? `Leaving out ${skipServices.join(", ")}, which only runs on its schedule\n`
+						: `The agent runs ${agentVersion}, which starts ${skipServices.join(", ")} as well. Update it to ${SCHEDULED_RUNS_SINCE} to leave scheduled services out.\n`,
+				);
 			const result = await this.hub.runStack(
 				stack.hostId,
 				{
@@ -110,6 +132,8 @@ export class Deployments {
 					env: version?.env ?? "",
 					action,
 					healthTimeout: options.healthTimeout ?? this.healthTimeout,
+					...(action === "run" ? { service: options.service, runTimeout: options.runTimeout } : {}),
+					...(skipServices.length > 0 ? { skipServices } : {}),
 				},
 				{ data: job.append, end: (error) => void end(error) },
 			);

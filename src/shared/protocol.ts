@@ -227,8 +227,14 @@ export interface Methods {
 	"stack.run": {
 		params: StackFilesParams & {
 			stream: string;
-			action: "deploy" | "upgrade" | "prepare" | "start" | "stop" | "restart" | "down" | "pull";
+			action: "deploy" | "upgrade" | "prepare" | "start" | "stop" | "restart" | "down" | "pull" | "run";
 			healthTimeout?: number;
+			/** For run: the service to run on its own. */
+			service?: string;
+			/** For run: seconds before the run is stopped. */
+			runTimeout?: number;
+			/** For deploy and upgrade: services left out, because they only run on a schedule. */
+			skipServices?: string[];
 		};
 		result: { directory: string };
 	};
