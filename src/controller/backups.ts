@@ -94,7 +94,13 @@ export class Backups {
 
 	/** What the stack's host offers to back up. */
 	async items(stack: Stack): Promise<BackupItem[]> {
-		return this.hub.request(stack.hostId, "backup.items", { project: stack.name, directory: stack.directory, file: stack.file }, 30_000);
+		try {
+			return await this.hub.request(stack.hostId, "backup.inventory", { project: stack.name, directory: stack.directory, file: stack.file }, 30_000);
+		} catch (err) {
+			if (/Unknown method backup\.inventory/.test((err as Error).message))
+				throw new ApiError(409, "agent_update", "Update this host's agent to use complete backups.");
+			throw err;
+		}
 	}
 
 	private async checkTargetVolumes(hostId: number, items: BackupItem[]): Promise<void> {
@@ -363,6 +369,10 @@ export class Backups {
 		const available = await this.items(stack);
 		const chosen = options.items === null ? available : available.filter((i) => options.items!.includes(i.id));
 		if (chosen.length === 0) throw new ApiError(400, "nothing", "Nothing to back up. Choose at least one item.");
+		const requirements = [...new Set(available.flatMap((item) => item.requirements ?? []))];
+		if (requirements.length > 0) chosen[0] = { ...chosen[0]!, requirements };
+		if (chosen.length < available.length)
+			chosen[0] = { ...chosen[0]!, warning: `Partial backup: ${available.length - chosen.length} available item(s) were not selected.` };
 		const startedAt = new Date();
 		const set = `dockermanager/${plain(host?.name ?? "host")}-${stack.hostId}/${plain(stack.name)}/${stamp(startedAt)}-${randomToken(4).replace(/[^A-Za-z0-9]/g, "x")}`;
 		const backupId = await createBackup({
@@ -414,7 +424,16 @@ export class Backups {
 			await this.hub.runJob(
 				stack.hostId,
 				"backup.run",
-				{ destination: destination.config, key: destination.key, set, project: stack.name, directory: stack.directory, items: chosen, mode: options.mode },
+				{
+					destination: destination.config,
+					key: destination.key,
+					set,
+					project: stack.name,
+					directory: stack.directory,
+					file: stack.file,
+					items: chosen,
+					mode: options.mode,
+				},
 				{ data: job.append, end: (error, result) => void end(error, result) },
 			);
 		} catch (err) {
@@ -423,7 +442,7 @@ export class Backups {
 		return backupId;
 	}
 
-	private async task(backup: Backup, kind: "restore" | "verify", items: string[], user: User): Promise<number> {
+	private async task(backup: Backup, kind: "restore" | "verify", items: string[], user: User, mappings: Record<string, string> = {}): Promise<number> {
 		const stack = await getStack(backup.stackId);
 		if (!stack) throw new ApiError(404, "not_found", "This stack does not exist.");
 		if (!this.hub.isOnline(stack.hostId)) throw new ApiError(409, "offline", "The agent of this host is offline.");
@@ -462,7 +481,7 @@ export class Backups {
 		const sink = { data: job.append, end: (error: string | null) => void end(error) };
 		try {
 			if (kind === "restore")
-				await this.hub.runJob(stack.hostId, "backup.restore", { ...target, project: stack.name, directory: stack.directory, items }, sink);
+				await this.hub.runJob(stack.hostId, "backup.restore", { ...target, project: stack.name, directory: stack.directory, items, mappings }, sink);
 			else await this.hub.runJob(stack.hostId, "backup.verify", target, sink);
 		} catch (err) {
 			await end((err as Error).message);
@@ -470,12 +489,12 @@ export class Backups {
 		return taskId;
 	}
 
-	restore(backup: Backup, items: string[], user: User): Promise<number> {
+	restore(backup: Backup, items: string[], user: User, mappings: Record<string, string> = {}): Promise<number> {
 		if (backup.status !== "ok" || backup.deletedAt) throw new ApiError(409, "unusable", "Only a complete backup can be restored.");
 		const known = new Set(backup.items.map((i) => i.id));
 		const chosen = items.filter((i) => known.has(i));
 		if (chosen.length === 0) throw new ApiError(400, "nothing", "Choose at least one item to restore.");
-		return this.task(backup, "restore", chosen, user);
+		return this.task(backup, "restore", chosen, user, mappings);
 	}
 
 	verify(backup: Backup, user: User): Promise<number> {

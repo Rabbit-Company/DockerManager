@@ -148,7 +148,7 @@ export type DestinationConfig =
 	| { kind: "smb"; share: string; username: string; password: string; domain?: string; version?: string; path?: string }
 	| { kind: "nfs"; export: string; options?: string; path?: string };
 
-export type BackupItemKind = "volume" | "bind" | "files" | "dump";
+export type BackupItemKind = "volume" | "bind" | "file" | "files" | "dump";
 export type DumpEngine = "postgres" | "mysql" | "mongo";
 
 /** Something a backup can hold. Ids are stable, so a plan can remember which items it includes. */
@@ -158,6 +158,12 @@ export interface BackupItem {
 	label: string;
 	/** Folder on the host for volumes, bind mounts and the stack files. */
 	path?: string;
+	/** Path inside the stack folder, for restores to a different stack folder. */
+	relativePath?: string;
+	/** Host resources required at restore time but deliberately not archived. */
+	requirements?: string[];
+	/** Explains why this item does not make a complete snapshot. */
+	warning?: string;
 	/** Container to run the dump in. */
 	container?: string;
 	engine?: DumpEngine;
@@ -170,6 +176,8 @@ export interface BackupResultItem {
 	kind: BackupItemKind;
 	label: string;
 	path?: string;
+	relativePath?: string;
+	requirements?: string[];
 	file: string;
 	bytes: number;
 	sha256: string;
@@ -204,12 +212,17 @@ export interface Methods {
 	"stack.read": { params: { project: string }; result: { directory: string; file: string; compose: string; env: string } };
 	"stack.remove": { params: { name: string; directory: string | null }; result: { removed: boolean } };
 	"backup.items": { params: { project: string; directory: string | null; file: string }; result: BackupItem[] };
+	/** Complete inventory, unavailable on agents that only know directory bind mounts. */
+	"backup.inventory": { params: { project: string; directory: string | null; file: string }; result: BackupItem[] };
 	"backup.volume.check": { params: { names: string[] }; result: { existing: string[] } };
 	"backup.run": {
-		params: BackupTarget & { stream: string; project: string; directory: string | null; items: BackupItem[]; mode: BackupMode };
+		params: BackupTarget & { stream: string; project: string; directory: string | null; file: string; items: BackupItem[]; mode: BackupMode };
 		result: { ok: true };
 	};
-	"backup.restore": { params: BackupTarget & { stream: string; project: string; directory: string | null; items: string[] }; result: { ok: true } };
+	"backup.restore": {
+		params: BackupTarget & { stream: string; project: string; directory: string | null; items: string[]; mappings?: Record<string, string> };
+		result: { ok: true };
+	};
 	"backup.verify": { params: BackupTarget & { stream: string }; result: { ok: true } };
 	"backup.delete": { params: Omit<BackupTarget, "key">; result: { ok: true } };
 	"backup.test": { params: { destination: DestinationConfig }; result: { ok: true; note: string } };

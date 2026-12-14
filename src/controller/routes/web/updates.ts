@@ -15,6 +15,8 @@ import { hasUpdate, registriesPage, updatesPage, type UpdateRow } from "../../ss
 import type { SystemRow } from "../../ssr/pages/system.ts";
 import type { AppContext, AppState } from "../../types.ts";
 import type { Updates } from "../../updates.ts";
+import { installKind, newerRelease } from "../../release.ts";
+import { VERSION } from "../../../shared/version.ts";
 import { flash, intParam, popFlash, requireAuth, treeHosts } from "./common.ts";
 
 const REGISTRY = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/;
@@ -128,6 +130,10 @@ export function updateRoutes(app: Web<AppState>, hub: Hub, updates: Updates): vo
 				lastRun: updates.lastRun,
 				checking: updates.running,
 				nextRun: nextRunText(updates.lastRun, config.updates.checkHours),
+				controller: (() => {
+					const release = newerRelease();
+					return release ? { release, current: VERSION, kind: installKind() } : null;
+				})(),
 			}),
 		);
 	});

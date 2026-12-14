@@ -58,6 +58,8 @@ export const config = {
 	},
 	updates: {
 		checkHours: int("UPDATE_CHECK_HOURS", 6),
+		/** Asks GitHub whether a newer DockerManager release exists, on the same schedule. Nothing is installed. */
+		controllerCheck: str("CONTROLLER_UPDATE_CHECK", "true") !== "false",
 		/** Registries reached over plain HTTP, such as a local registry at 10.0.0.5:5000. */
 		insecure: str("REGISTRY_INSECURE", "")
 			.split(",")

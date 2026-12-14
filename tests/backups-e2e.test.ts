@@ -147,6 +147,7 @@ describe("backups through the controller and a real agent session", () => {
 		const backup = (await getBackup(backupId))!;
 		expect(backup).toMatchObject({ status: "ok", trigger: "manual", mode: "stop" });
 		expect(backup.items.map((i) => i.id)).toEqual(["files", "volume:shop_data"]);
+		expect(backup.items[0]!.warning).toContain("Partial backup");
 		expect(backup.bytes).toBeGreaterThan(0);
 		expect(existsSync(join(dest, backup.setPath, "manifest.json.dmbak"))).toBe(true);
 		expect(fake.requests.filter((r) => /\/containers\/[0-9a-f]+\/(stop|start)/.test(r)).length).toBe(4);

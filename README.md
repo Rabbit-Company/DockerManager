@@ -151,7 +151,9 @@ Update the controller first, then the agents. An agent older than the controller
 
 Back up `/var/lib/dockermanager`, or the `data` volume with Docker, before you update. Database changes run on their own when the new version starts.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.5.0` to pick a release.
+The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "DockerManager update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
+
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.6.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -248,7 +250,9 @@ Registries that need no login work as they are, also when their token service li
 
 ## Backups
 
-A backup holds the items chosen for a stack: its named volumes, folders it mounts, its compose file and .env, and dumps of PostgreSQL, MariaDB or MySQL and MongoDB containers (`pg_dumpall`, `mariadb-dump` or `mysqldump`, `mongodump`, run inside the container with its own credentials).
+A backup holds the items chosen for a stack: its named volumes, bind mounted folders and files, its compose file and .env, local Compose inputs (such as `env_file`, build contexts, configs, secrets, included files and extended files), and dumps of PostgreSQL, MariaDB or MySQL and MongoDB containers (`pg_dumpall`, `mariadb-dump` or `mysqldump`, `mongodump`, run inside the container with its own credentials). Relative bind mounts such as `./local-folder:/data` are resolved against the Compose file's folder and backed up as host paths. Choose **Everything below** to include new local files and volumes in later backups. Choosing individual items produces a partial backup, marked as such on its details page.
+
+The agent checks that local Compose inputs exist before a backup starts. Missing or unsupported paths stop the backup rather than being silently omitted. System paths and sockets mounted into containers are listed as host requirements; they are not archived. The stack must have containers for the agent to inspect its actual mounts.
 
 The agent streams each item through `tar`, gzip and AES-256-GCM encryption straight to the destination, so nothing is written unencrypted and no temporary copy is needed:
 
@@ -267,7 +271,7 @@ In "stop the containers" mode the dumps run first, then the containers of the st
 
 Plans run on a cron schedule in the controller's time zone (Bun's cron parser, so `@daily`, `MON-FRI` and the like work). Retention keeps the newest backup, then the newest of each of the last N days, weeks and months, so two backups on one day count as one daily backup. Verify decrypts every file and checks it against the hash taken when it was written.
 
-Restore stops the stack, unpacks each chosen folder next to the old one and swaps it in only when it is complete, then starts the stack again. Database dumps are not loaded automatically, so a restore never replaces a running database by surprise. Load one by hand, for example `gunzip < db.sql.gz | docker exec -i shop-db-1 psql -U postgres`.
+Restore checks and stages the chosen archives before stopping the stack, then replaces each chosen folder or file. If a replacement fails, earlier replacements are rolled back before the containers restart. The restore page shows each host path and lets you map bind mounts and local files to another absolute path. Relative paths in a backup follow the current stack folder. Database dumps are not loaded automatically, so a restore never replaces a running database by surprise. Load one by hand, for example `gunzip < db.sql.gz | docker exec -i shop-db-1 psql -U postgres`. Container images, external services and their credentials still need to be available separately.
 
 Each backup is a full copy. That keeps restores simple and independent of other backups, at the cost of more storage than an incremental tool.
 
@@ -295,6 +299,7 @@ Every 30 seconds the controller looks at what the agents report. A condition has
 | Backup failed, deploy or update failed | once per run                                                                  |
 | Scheduled run failed                   | once per run                                                                  |
 | Image update available                 | once per new version                                                          |
+| DockerManager update available         | once per new release                                                          |
 | Firewall rules undone                  | when new rules were not kept in time                                          |
 
 Each rule can be turned off, given another threshold or duration, and sent to some channels only, on the Alerts page. Alerts of a host whose agent is offline stay open, because there is no data to say they are over. Right after the controller starts, offline hosts are reported only after 3 minutes, so agents have time to reconnect.

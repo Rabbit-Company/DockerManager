@@ -2,6 +2,7 @@ import type { Auth } from "../auth.ts";
 import { APP_NAME, VERSION } from "../../shared/version.ts";
 import { assets } from "./assets.ts";
 import { firingCount } from "../alerts/state.ts";
+import { newerRelease } from "../release.ts";
 import { html, type SafeHtml } from "./html.ts";
 import { localTimeZone } from "../../shared/output-time.ts";
 
@@ -201,6 +202,11 @@ export function flashBox(flash: Flash | null | undefined): SafeHtml {
 	return html`<div class="flash flash-${flash.kind}" role="${flash.kind === "error" ? "alert" : "status"}">${flash.text}</div>`;
 }
 
+function footRelease(): SafeHtml {
+	const release = newerRelease();
+	return release ? html` · <a href="/updates">${release.version} is available</a>` : html``;
+}
+
 export function shell(options: ShellOptions, content: SafeHtml): string {
 	return `<!doctype html>${html`<html lang="en">
 		<head>
@@ -223,7 +229,7 @@ export function shell(options: ShellOptions, content: SafeHtml): string {
 					${flashBox(options.flash)} ${content}
 				</main>
 			</div>
-			<footer class="foot">${APP_NAME} ${VERSION}</footer>
+			<footer class="foot">${APP_NAME} ${VERSION}${footRelease()}</footer>
 		</body>
 	</html>`}`;
 }

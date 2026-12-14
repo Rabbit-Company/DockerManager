@@ -334,7 +334,8 @@ export class AgentSession {
 				return this.requireStacks().read(String(params.project ?? ""));
 			case "stack.remove":
 				return this.requireStacks().remove(typeof params.directory === "string" ? params.directory : null, String(params.name ?? ""));
-			case "backup.items": {
+			case "backup.items":
+			case "backup.inventory": {
 				return listItems(
 					this.backupRuntime(),
 					String(params.project ?? ""),
@@ -366,6 +367,7 @@ export class AgentSession {
 					set: String(params.set ?? ""),
 					project: String(params.project ?? ""),
 					directory: typeof params.directory === "string" ? params.directory : null,
+					file: typeof params.file === "string" ? params.file : "compose.yaml",
 					items: (Array.isArray(params.items) ? params.items : []) as BackupItem[],
 					mode: (params.mode === "live" ? "live" : "stop") as BackupMode,
 					host: hostname(),
@@ -383,6 +385,10 @@ export class AgentSession {
 					project: String(params.project ?? ""),
 					directory: typeof params.directory === "string" ? params.directory : null,
 					items: (Array.isArray(params.items) ? params.items : []).map(String),
+					mappings:
+						typeof params.mappings === "object" && params.mappings !== null && !Array.isArray(params.mappings)
+							? (params.mappings as Record<string, string>)
+							: {},
 				};
 				this.pipe(stream, async (push) => {
 					await restoreBackup(runtime, input, push);

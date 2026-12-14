@@ -21,7 +21,12 @@ export async function agentHashes(dir = config.agents.downloads): Promise<Record
 			continue;
 		}
 		const hasher = new Bun.CryptoHasher("sha256");
-		for await (const chunk of Bun.file(path).stream()) hasher.update(chunk);
+		const reader = Bun.file(path).stream().getReader();
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			hasher.update(value);
+		}
 		const sha256 = hasher.digest("hex");
 		hashes.set(path, { size: info.size, mtime: info.mtimeMs, sha256 });
 		out[arch] = sha256;

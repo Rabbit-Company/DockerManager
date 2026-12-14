@@ -1,4 +1,5 @@
 import type { BackupItem } from "../../../shared/protocol.ts";
+import { resolve } from "node:path";
 import { bytes } from "../../../shared/units.ts";
 import type { Backup, BackupTask, Destination, JobStatus, Plan, StackMove, Transfer } from "../../db/backups.ts";
 import type { Host } from "../../db/hosts.ts";
@@ -293,9 +294,10 @@ export function backupsTab(input: {
 					<h2>What to back up</h2>
 					${
 						input.items === null
-							? html`<p class="muted small">${input.itemsError ?? "The host is offline, so its volumes cannot be listed."}</p>`
+							? html`<p class="muted small">${input.itemsError ?? "The host is offline, so its backup contents cannot be listed."}</p>`
 							: html`<label class="check"
-										><input type="checkbox" name="all_items" value="1" ${chosen === null ? "checked" : ""} /> Everything below, and volumes added later</label
+										><input type="checkbox" name="all_items" value="1" ${chosen === null ? "checked" : ""} /> Everything below, including new volumes and local
+										files</label
 									>
 									<ul class="check-list">
 										${input.items.map(
@@ -307,7 +309,15 @@ export function backupsTab(input: {
 													>
 												</li>`,
 										)}
-									</ul>`
+									</ul>
+									${
+										input.items.flatMap((item) => item.requirements ?? []).length > 0
+											? html`<p class="muted small">Required from the host after restore:</p>
+													<ul>
+														${input.items.flatMap((item) => item.requirements ?? []).map((requirement) => html`<li class="small mono wrap">${requirement}</li>`)}
+													</ul>`
+											: ""
+									}`
 					}
 					<fieldset class="kinds">
 						<legend>While backing up</legend>
@@ -448,7 +458,10 @@ export function backupPage(input: {
 								${backup.items.map(
 									(i) =>
 										html`<tr>
-											<td>${i.label}${i.warning ? html`<div class="small warn-text">${i.warning}</div>` : ""}</td>
+											<td>
+												${i.label}${i.warning ? html`<div class="small warn-text">${i.warning}</div>` : ""}
+												${i.requirements?.map((requirement) => html`<div class="small warn-text">Requires ${requirement}</div>`) ?? ""}
+											</td>
 											<td class="right nowrap">${bytes(i.bytes)}</td>
 											<td class="hide-sm mono small wrap">${i.file}</td>
 										</tr>`,
@@ -683,11 +696,12 @@ export function restorePage(input: { stack: Stack; backup: Backup; csrf: string 
 	const { stack, backup } = input;
 	const restorable = backup.items.filter((i) => i.kind !== "dump");
 	const dumps = backup.items.filter((i) => i.kind === "dump");
+	const destination = (item: Backup["items"][number]) => (item.relativePath && stack.directory ? resolve(stack.directory, item.relativePath) : item.path);
 	return html`<section class="panel narrow stack">
 		<p>Restore the backup from <strong>${dateTime(backup.startedAt)}</strong>?</p>
 		<p class="muted">
-			The containers of ${stack.name} are stopped, the chosen folders are replaced with their state in the backup, and the containers start again. Each folder
-			is unpacked next to the old one first and swapped in only when complete.
+			The chosen archives are checked before the containers stop. The selected folders and files are then restored to the paths shown below, and the containers
+			start again.
 		</p>
 		<form method="post" action="/hosts/${stack.hostId}/stacks/${stack.id}/backups/${backup.id}/restore" class="stack">
 			<input type="hidden" name="_csrf" value="${input.csrf}" />
@@ -696,10 +710,25 @@ export function restorePage(input: { stack: Stack; backup: Backup; csrf: string 
 					(i) =>
 						html`<li>
 							<label class="check"><input type="checkbox" name="item" value="${i.id}" checked /> <span>${i.label}</span></label>
+							${
+								i.kind === "bind" || i.kind === "file"
+									? html`<label class="small">Restore to <input class="mono" name="path:${i.id}" value="${destination(i) ?? ""}" required /></label>`
+									: i.kind === "files"
+										? html`<span class="muted small mono wrap">${stack.directory ?? "Stack folder"}</span>`
+										: ""
+							}
 						</li>`,
 				)}
 			</ul>
 			${dumps.length > 0 ? html`<p class="muted small">${dumps.map((d) => d.label).join(", ")} stay in the backup. Load a dump by hand when you need it, see the README.</p>` : ""}
+			${
+				backup.items.flatMap((item) => item.requirements ?? []).length > 0
+					? html`<p class="muted small">Provide these on the target host: ${backup.items.flatMap((item) => item.requirements ?? []).join(", ")}.</p>`
+					: ""
+			}
+			<p class="muted small">
+				Container images, external services and credentials are not stored in this backup. Make sure they are available before starting the restored stack.
+			</p>
 			<div class="actions">
 				<button class="button danger" type="submit">Restore</button>
 				<a class="button" href="/hosts/${stack.hostId}/stacks/${stack.id}/backups/${backup.id}">Cancel</a>

@@ -93,7 +93,7 @@ async function setup(
 					: [],
 		}),
 		request: async (hostId: number, method: string) => {
-			if (method === "backup.items")
+			if (method === "backup.inventory")
 				return hostId === targetHost.host.id && options.targetVolumeMismatch ? [items[0], { ...items[1], id: "volume:unexpected" }] : items;
 			if (method === "backup.test") {
 				const side = hostId === sourceHost.host.id ? "source" : "target";

@@ -356,6 +356,20 @@ export class Alerting {
 		return sent;
 	}
 
+	async controllerRelease(release: { version: string; url: string }, current: string): Promise<Alert | null> {
+		return this.event(
+			"controller_update",
+			{
+				target: `controller:${release.version}`,
+				hostId: null,
+				title: `DockerManager ${release.version} is available`,
+				detail: `The controller runs ${current}. Update the controller first, then the agents.`,
+				link: this.link("/updates"),
+			},
+			true,
+		);
+	}
+
 	async firewallReverted(hostId: number, detail: string): Promise<void> {
 		const host = (await listHosts()).find((h) => h.id === hostId)?.name ?? "host";
 		await this.event("firewall_reverted", {

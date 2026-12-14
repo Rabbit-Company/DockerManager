@@ -270,7 +270,12 @@ export class SystemPackages {
 	private async runHere(command: string, env: Record<string, string>, push: (text: string) => void, spawn: typeof Bun.spawn): Promise<number> {
 		const proc = spawn(["sh", "-c", `${command} 2>&1`], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...env } });
 		const decoder = new TextDecoder();
-		for await (const chunk of proc.stdout as ReadableStream<Uint8Array>) push(decoder.decode(chunk, { stream: true }));
+		const reader = proc.stdout.getReader();
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			push(decoder.decode(value, { stream: true }));
+		}
 		return await proc.exited;
 	}
 

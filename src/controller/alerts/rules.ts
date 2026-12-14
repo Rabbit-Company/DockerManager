@@ -17,6 +17,7 @@ export type RuleId =
 	| "deploy_failed"
 	| "run_failed"
 	| "update_available"
+	| "controller_update"
 	| "firewall_reverted"
 	| "system_updates"
 	| "system_reboot";
@@ -96,6 +97,14 @@ export const RULES: RuleDefinition[] = [
 		id: "update_available",
 		label: "Image update available",
 		help: "Once for each new version a service is offered.",
+		severity: "info",
+		threshold: null,
+		minutes: null,
+	},
+	{
+		id: "controller_update",
+		label: "DockerManager update available",
+		help: "Once for each new release of the controller.",
 		severity: "info",
 		threshold: null,
 		minutes: null,

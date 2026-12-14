@@ -5,6 +5,34 @@ import type { ServiceUpdate } from "../../updates.ts";
 import { ago, dateTime } from "../format.ts";
 import { html, type SafeHtml } from "../html.ts";
 import { systemUpdatesGroup, type SystemRow } from "./system.ts";
+import type { InstallKind, Release } from "../../release.ts";
+
+const INSTALL_URL = "https://github.com/Rabbit-Company/DockerManager/releases/latest/download/install.sh";
+
+/** The commands that update this controller, for how it was installed. */
+export function updateCommands(kind: InstallKind, tag: string): string {
+	if (kind === "script") return `curl -fsSL ${INSTALL_URL} | sudo VERSION=${tag} sh`;
+	if (kind === "docker") return `git pull\ndocker compose up -d --build`;
+	return `git pull\nbun install\n# then restart the controller`;
+}
+
+function controllerGroup(input: { release: Release; current: string; kind: InstallKind }): SafeHtml {
+	const { release } = input;
+	const backup = input.kind === "docker" ? "the data volume" : input.kind === "script" ? "/var/lib/dockermanager" : "the data folder";
+	return html`<section class="panel stack">
+		<h2>DockerManager ${release.version} is available</h2>
+		<p class="muted">
+			This controller runs ${input.current}.
+			${release.publishedAt ? html`The release came out <span title="${dateTime(release.publishedAt)}">${ago(release.publishedAt)}</span>.` : ""} Read
+			<a href="${release.url}" target="_blank" rel="noopener noreferrer">the release notes</a>, back up ${backup} and run this on the controller's machine:
+		</p>
+		<div class="command">
+			<pre class="mono" id="controller-update">${updateCommands(input.kind, release.tag)}</pre>
+			<button class="button small" type="button" data-copy="controller-update">Copy</button>
+		</div>
+		<p class="muted small">Settings and data are kept. Then update the agents from each host's Settings tab.</p>
+	</section>`;
+}
 
 export function hasUpdate(u: ServiceUpdate): boolean {
 	return u.offer !== null || u.rebuilt === true;
@@ -139,7 +167,10 @@ export function updatesPage(input: {
 	lastRun: string | null;
 	checking: boolean;
 	nextRun: string | null;
+	/** A DockerManager release newer than this controller. */
+	controller?: { release: Release; current: string; kind: InstallKind } | null;
 }): SafeHtml {
+	const others = (input.system ?? []).length > 0 || Boolean(input.controller);
 	return html`<div class="section-head">
 			<p class="muted">
 				${input.checking ? "Checking registries now. This page updates when it is done." : input.lastRun ? html`Checked ${ago(input.lastRun)}.` : "Not checked yet."}
@@ -153,10 +184,11 @@ export function updatesPage(input: {
 				</form>
 			</div>
 		</div>
+		${input.controller ? controllerGroup(input.controller) : ""}
 		${
 			input.rows.length === 0
 				? html`<section class="empty">
-						<h2>${(input.system ?? []).length > 0 ? "All images are up to date" : "Everything is up to date"}</h2>
+						<h2>${others ? "All images are up to date" : "Everything is up to date"}</h2>
 						<p>Images of stacks are checked every few hours. Updates show up here and on each stack.</p>
 					</section>`
 				: html`<div class="table-wrap">

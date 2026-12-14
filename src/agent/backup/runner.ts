@@ -1,16 +1,18 @@
 import { existsSync } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
-import { join, normalize } from "node:path";
+import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { BackupItem, BackupMode, BackupResult, BackupResultItem, DestinationConfig, DumpEngine, MountSummary } from "../../shared/protocol.ts";
 import { bytes } from "../../shared/units.ts";
 import { decryptStream, encryptStream } from "./crypto.ts";
 import { openStore, type Store } from "./stores.ts";
+import { composeReferences, hostProvidedPath } from "./inventory.ts";
 
 export const MANIFEST = "manifest.json.dmbak";
 
 const gzip = () => new CompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>;
 const gunzip = () => new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>;
-const FORMAT = 1;
+const FORMAT = 2;
+const STACK_FILE_NAMES = [".env", "compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
 
 /** What the runner needs from the container runtime, so tests can stand in for it. */
 export interface BackupRuntime {
@@ -21,8 +23,6 @@ export interface BackupRuntime {
 	cli(): Promise<string>;
 	socket: string;
 }
-
-const SYSTEM_PATH = /^\/(proc|sys|dev|run|var\/run|boot|etc|usr|bin|sbin|lib|lib64)(\/|$)|^\/(tmp)?$|^\/tmp\/\.X11-unix|^\/var\/lib\/(docker|containers)(\/|$)/;
 
 export function detectEngine(image: string): DumpEngine | null {
 	const name = image.split("@")[0]!.split(":")[0]!.split("/").pop() ?? "";
@@ -51,9 +51,27 @@ export function fileName(item: { id: string; kind: string }): string {
 
 /** The volumes, folders and databases of a compose project that a backup can hold. */
 export async function listItems(runtime: BackupRuntime, project: string, directory: string | null, file: string): Promise<BackupItem[]> {
+	if (!directory) throw new Error("This stack has no folder on the host. Deploy it before making a complete backup.");
 	const items = new Map<string, BackupItem>();
-	if (directory) items.set("files", { id: "files", kind: "files", label: `Stack files (${file} and .env)`, path: directory });
-	for (const c of await runtime.projectMounts(project)) {
+	items.set("files", { id: "files", kind: "files", label: `Stack files (${file} and .env)`, path: directory });
+	const containers = await runtime.projectMounts(project);
+	if (containers.length === 0) throw new Error("This stack has no containers. Deploy it before making a complete backup.");
+	const requirements = new Set<string>();
+	const addPath = async (path: string, label: string) => {
+		if (dirname(path) === directory && (STACK_FILE_NAMES.includes(basename(path)) || basename(path) === file)) return;
+		const info = await lstat(path).catch(() => null);
+		if (!info || (!info.isDirectory() && !info.isFile())) throw new Error(`${label} is missing or cannot be read: ${path}`);
+		const kind = info.isDirectory() ? "bind" : "file";
+		const relativePath = relative(directory, path);
+		items.set(`${kind}:${path}`, {
+			id: `${kind}:${path}`,
+			kind,
+			label,
+			path,
+			...(relativePath && !relativePath.startsWith("..") && !isAbsolute(relativePath) ? { relativePath } : {}),
+		});
+	};
+	for (const c of containers) {
 		const engine = detectEngine(c.image);
 		if (engine)
 			items.set(`dump:${c.service ?? c.name}`, {
@@ -66,13 +84,23 @@ export async function listItems(runtime: BackupRuntime, project: string, directo
 		for (const m of c.mounts) {
 			if (m.type === "volume" && m.name) {
 				items.set(`volume:${m.name}`, { id: `volume:${m.name}`, kind: "volume", label: `Volume ${m.name}`, path: m.source || undefined });
-			} else if (m.type === "bind" && m.source && !SYSTEM_PATH.test(normalize(m.source)) && !m.source.endsWith(".sock")) {
-				const info = await stat(m.source).catch(() => null);
-				if (info?.isDirectory()) items.set(`bind:${m.source}`, { id: `bind:${m.source}`, kind: "bind", label: `Folder ${m.source}`, path: m.source });
+			} else if (m.type === "bind" && m.source) {
+				if (hostProvidedPath(m.source)) requirements.add(`Host-provided mount ${m.source} → ${m.destination}`);
+				else await addPath(m.source, `Host path ${m.source}`);
 			}
 		}
 	}
-	const order = { files: 0, volume: 1, bind: 2, dump: 3 };
+	const compose = await composeReferences(directory, file);
+	for (const requirement of compose.requirements) requirements.add(requirement);
+	for (const ref of compose.references) {
+		if (ref.path === resolve(directory, file) || ref.path === resolve(directory, ".env")) continue;
+		await addPath(ref.path, ref.label);
+	}
+	if (requirements.size > 0) {
+		const owner = items.get("files") ?? [...items.values()][0];
+		if (owner) owner.requirements = [...requirements];
+	}
+	const order = { files: 0, volume: 1, bind: 2, file: 3, dump: 4 };
 	return [...items.values()].sort((a, b) => order[a.kind] - order[b.kind] || a.label.localeCompare(b.label));
 }
 
@@ -115,6 +143,7 @@ export interface RunInput {
 	set: string;
 	project: string;
 	directory: string | null;
+	file?: string;
 	items: BackupItem[];
 	mode: BackupMode;
 	host: string;
@@ -126,6 +155,15 @@ export async function runBackup(
 	say: (text: string) => void,
 	open: (config: DestinationConfig) => Promise<Store> = openStore,
 ): Promise<BackupResult> {
+	if (input.destination.kind === "local") {
+		const destinationPath = resolve(input.destination.path);
+		for (const item of input.items) {
+			if (item.kind !== "bind" && item.kind !== "volume") continue;
+			const source = item.kind === "volume" ? await runtime.volumeMountpoint(item.id.slice("volume:".length)) : item.path;
+			if (source && (destinationPath === resolve(source) || destinationPath.startsWith(`${resolve(source)}/`)))
+				throw new Error(`The backup destination is inside ${item.label}. Choose a destination outside the folders being saved.`);
+		}
+	}
 	const target = await open(input.destination);
 	const results: BackupResultItem[] = [];
 	const stopped: string[] = [];
@@ -144,7 +182,7 @@ export async function runBackup(
 			const saved = await store(target, `${input.set}/${file}`, proc.stdout, input.key);
 			const code = await proc.exited;
 			if (code !== 0) throw new Error(`The dump of ${item.container} failed with exit code ${code}: ${(await stderr).trim().slice(0, 500)}`);
-			results.push({ id: item.id, kind: item.kind, label: item.label, file, ...saved });
+			results.push({ id: item.id, kind: item.kind, label: item.label, file, ...saved, warning: item.warning, requirements: item.requirements });
 			say(`  ${bytes(saved.bytes)}\n`);
 		}
 		if (input.mode === "stop" && folders.length > 0) {
@@ -156,23 +194,38 @@ export async function runBackup(
 			}
 		}
 		for (const item of folders) {
-			const dir =
+			const path =
 				item.kind === "volume" ? await runtime.volumeMountpoint(item.id.slice("volume:".length)) : item.kind === "files" ? input.directory : item.path;
-			if (!dir || !existsSync(dir)) throw new Error(`${item.label} has no folder on this host.`);
+			if (!path || !existsSync(path)) throw new Error(`${item.label} is missing on this host.`);
+			const info = await lstat(path);
+			if (item.kind === "file" ? !info.isFile() : !info.isDirectory()) throw new Error(`${item.label} changed type before it could be saved.`);
 			say(`Saving ${item.label}\n`);
+			if (item.kind === "files" && input.file && !/^[A-Za-z0-9._-]{1,128}\.ya?ml$/.test(input.file)) throw new Error("The stack file name is invalid.");
 			const names =
 				item.kind === "files"
-					? [".env", "compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"].filter((n) => existsSync(join(dir, n)))
-					: null;
+					? [...new Set([...(input.file ? [input.file] : []), ...STACK_FILE_NAMES])].filter((n) => existsSync(join(path, n)))
+					: item.kind === "file"
+						? [basename(path)]
+						: null;
 			if (names && names.length === 0) throw new Error("The stack files are missing on the host.");
-			const { proc, stderr } = await tarItem(dir, names);
+			const { proc, stderr } = await tarItem(item.kind === "file" ? dirname(path) : path, names);
 			const file = fileName(item);
 			const saved = await store(target, `${input.set}/${file}`, proc.stdout, input.key);
 			const code = await proc.exited;
 			const errors = (await stderr).trim();
 			if (code > 1 || (code === 1 && input.mode !== "live")) throw new Error(`tar failed with exit code ${code}: ${errors.slice(0, 500)}`);
-			const warning = code === 1 ? "Some files changed while they were read." : undefined;
-			results.push({ id: item.id, kind: item.kind, label: item.label, path: item.kind === "volume" ? undefined : dir, file, ...saved, warning });
+			const warning = [item.warning, code === 1 ? "Some files changed while they were read." : undefined].filter(Boolean).join(" ") || undefined;
+			results.push({
+				id: item.id,
+				kind: item.kind,
+				label: item.label,
+				path: item.kind === "volume" ? undefined : path,
+				relativePath: item.relativePath,
+				requirements: item.requirements,
+				file,
+				...saved,
+				warning,
+			});
 			say(`  ${bytes(saved.bytes)}${warning ? `, ${warning}` : ""}\n`);
 		}
 	} catch (err) {
@@ -203,7 +256,7 @@ export async function runBackup(
 async function readManifest(target: Store, set: string, key: string): Promise<{ items: BackupResultItem[]; project: string }> {
 	const text = await new Response(target.read(`${set}/${MANIFEST}`).pipeThrough(decryptStream(key)).pipeThrough(gunzip())).text();
 	const manifest = JSON.parse(text) as { format: number; items: BackupResultItem[]; project: string };
-	if (manifest.format !== FORMAT) throw new Error(`This backup has format ${manifest.format}, which this agent cannot read.`);
+	if (manifest.format !== 1 && manifest.format !== FORMAT) throw new Error(`This backup has format ${manifest.format}, which this agent cannot read.`);
 	return manifest;
 }
 
@@ -217,21 +270,7 @@ export async function verifyBackup(
 	try {
 		const manifest = await readManifest(target, input.set, input.key);
 		for (const item of manifest.items) {
-			const hash = new Bun.CryptoHasher("sha256");
-			let size = 0;
-			const source = target.read(`${input.set}/${item.file}`);
-			const tapped = source.pipeThrough(
-				new TransformStream<Uint8Array, Uint8Array>({
-					transform(chunk, controller) {
-						hash.update(chunk);
-						size += chunk.length;
-						controller.enqueue(chunk);
-					},
-				}),
-			);
-			const reader = tapped.pipeThrough(decryptStream(input.key)).pipeThrough(gunzip()).getReader();
-			for (;;) if ((await reader.read()).done) break;
-			if (hash.digest("hex") !== item.sha256 || size !== item.bytes) throw new Error(`${item.label} does not match what was written.`);
+			await verifyItem(target, input.set, input.key, item);
 			say(`${item.label}: ok\n`);
 		}
 		say("Every file decrypts and matches.\n");
@@ -240,35 +279,25 @@ export async function verifyBackup(
 	}
 }
 
-/** Extracts one archive into a staging folder next to the target, then swaps the folders, so a failed restore leaves the data as it was. */
-async function extractInto(stream: ReadableStream<Uint8Array>, dir: string): Promise<void> {
-	const stamp = Date.now().toString(36);
-	const staging = `${dir}.dm-restore-${stamp}`;
-	const old = `${dir}.dm-old-${stamp}`;
-	await mkdir(staging, { recursive: true });
-	try {
-		const proc = Bun.spawn(["tar", "--numeric-owner", "-C", staging, "-xpf", "-"], { stdin: "pipe", stdout: "ignore", stderr: "pipe" });
-		const stderr = new Response(proc.stderr).text();
-		const reader = stream.getReader();
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			proc.stdin.write(value);
-			await proc.stdin.flush();
-		}
-		await proc.stdin.end();
-		const code = await proc.exited;
-		if (code !== 0) throw new Error(`tar failed with exit code ${code}: ${(await stderr).trim().slice(0, 500)}`);
-		if (existsSync(dir)) await rename(dir, old);
-		await rename(staging, dir);
-		await rm(old, { recursive: true, force: true });
-	} catch (err) {
-		await rm(staging, { recursive: true, force: true });
-		throw err;
-	}
+async function verifyItem(target: Store, set: string, key: string, item: BackupResultItem): Promise<void> {
+	const hash = new Bun.CryptoHasher("sha256");
+	let size = 0;
+	const source = target.read(`${set}/${item.file}`);
+	const tapped = source.pipeThrough(
+		new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				hash.update(chunk);
+				size += chunk.length;
+				controller.enqueue(chunk);
+			},
+		}),
+	);
+	const reader = tapped.pipeThrough(decryptStream(key)).pipeThrough(gunzip()).getReader();
+	for (;;) if ((await reader.read()).done) break;
+	if (hash.digest("hex") !== item.sha256 || size !== item.bytes) throw new Error(`${item.label} does not match what was written.`);
 }
 
-/** Puts stack files only into place, keeping other files in the stack folder. */
+/** Unpacks an archive into a private staging folder. */
 async function extractFiles(stream: ReadableStream<Uint8Array>, dir: string): Promise<void> {
 	await mkdir(dir, { recursive: true });
 	const proc = Bun.spawn(["tar", "--numeric-owner", "-C", dir, "-xpf", "-"], { stdin: "pipe", stdout: "ignore", stderr: "pipe" });
@@ -285,9 +314,39 @@ async function extractFiles(stream: ReadableStream<Uint8Array>, dir: string): Pr
 	if (code !== 0) throw new Error(`tar failed with exit code ${code}: ${(await stderr).trim().slice(0, 500)}`);
 }
 
+interface RestoreReplacement {
+	path: string;
+	prepared: string;
+	old: string;
+	movedOld: boolean;
+	installed: boolean;
+}
+
+/** Reverses installed replacements in the order opposite to their installation. */
+async function rollback(replacements: RestoreReplacement[]): Promise<void> {
+	const failures: string[] = [];
+	for (const replacement of [...replacements].reverse()) {
+		try {
+			if (replacement.installed) await rm(replacement.path, { recursive: true, force: true });
+			if (replacement.movedOld) await rename(replacement.old, replacement.path);
+		} catch (err) {
+			failures.push(`${replacement.path}: ${(err as Error).message}`);
+		}
+	}
+	if (failures.length > 0) throw new Error(`Restore rollback needs manual attention: ${failures.join("; ")}`);
+}
+
 export async function restoreBackup(
 	runtime: BackupRuntime,
-	input: { destination: DestinationConfig; key: string; set: string; project: string; directory: string | null; items: string[] },
+	input: {
+		destination: DestinationConfig;
+		key: string;
+		set: string;
+		project: string;
+		directory: string | null;
+		items: string[];
+		mappings?: Record<string, string>;
+	},
 	say: (text: string) => void,
 	open = openStore,
 ): Promise<void> {
@@ -299,20 +358,87 @@ export async function restoreBackup(
 		if (chosen.length === 0) throw new Error("None of the chosen items are in this backup.");
 		const dumps = chosen.filter((i) => i.kind === "dump");
 		const folders = chosen.filter((i) => i.kind !== "dump");
-		for (const c of await runtime.projectMounts(input.project)) {
-			if (c.state !== "running" || folders.length === 0) continue;
-			say(`Stopping ${c.name}\n`);
-			await runtime.action(c.id, "stop");
-			stopped.push(c.id);
-		}
+		const paths = new Map<string, string>();
 		for (const item of folders) {
-			const dir =
-				item.kind === "volume" ? await runtime.volumeMountpoint(item.id.slice("volume:".length), true) : item.kind === "files" ? input.directory : item.path;
-			if (!dir) throw new Error(`${item.label} has no folder to go to on this host.`);
-			say(`Restoring ${item.label} to ${dir}\n`);
-			const stream = target.read(`${input.set}/${item.file}`).pipeThrough(decryptStream(input.key)).pipeThrough(gunzip());
-			if (item.kind === "files") await extractFiles(stream, dir);
-			else await extractInto(stream, dir);
+			if (item.kind === "volume") continue;
+			const mapped = input.mappings?.[item.id];
+			if (mapped !== undefined && item.kind !== "bind" && item.kind !== "file") throw new Error(`${item.label} cannot be mapped to another path.`);
+			const path =
+				mapped ?? (item.kind === "files" ? input.directory : item.relativePath && input.directory ? resolve(input.directory, item.relativePath) : item.path);
+			if (!path || !isAbsolute(path) || normalize(path) !== path || path === "/" || path.includes("\0"))
+				throw new Error(`${item.label} needs a safe absolute restore path.`);
+			if ([...paths.values()].includes(path)) throw new Error(`Two backup items would restore to ${path}.`);
+			const existing = await lstat(path).catch(() => null);
+			if (existing?.isSymbolicLink()) throw new Error(`${item.label} would replace a symbolic link at ${path}. Choose a regular path.`);
+			if (existing && (item.kind === "file" ? !existing.isFile() : !existing.isDirectory()))
+				throw new Error(`${item.label} has a different file type at ${path}.`);
+			paths.set(item.id, path);
+		}
+		say(`Checking ${chosen.length} archive(s) before stopping containers\n`);
+		for (const item of chosen) await verifyItem(target, input.set, input.key, item);
+		const stages: string[] = [];
+		const replacements: RestoreReplacement[] = [];
+		try {
+			for (const item of folders) {
+				const path = item.kind === "volume" ? await runtime.volumeMountpoint(item.id.slice("volume:".length), true) : paths.get(item.id);
+				if (!path) throw new Error(`${item.label} has no destination on this host.`);
+				await mkdir(dirname(path), { recursive: true });
+				const staging = await mkdtemp(`${path}.dm-restore-`);
+				stages.push(staging);
+				say(`Preparing ${item.label} for ${path}\n`);
+				await extractFiles(target.read(`${input.set}/${item.file}`).pipeThrough(decryptStream(input.key)).pipeThrough(gunzip()), staging);
+				const add = (destination: string, prepared: string) => {
+					replacements.push({ path: destination, prepared, old: `${destination}.dm-old-${crypto.randomUUID()}`, movedOld: false, installed: false });
+				};
+				if (item.kind === "files") {
+					for (const name of await readdir(staging)) {
+						if (!(STACK_FILE_NAMES.includes(name) || /^[A-Za-z0-9._-]{1,128}\.ya?ml$/.test(name)) || !(await lstat(join(staging, name))).isFile())
+							throw new Error(`The stack files archive has an unexpected entry: ${name}`);
+						add(join(path, name), join(staging, name));
+					}
+				} else if (item.kind === "file") {
+					const name = basename(item.path ?? item.id.slice("file:".length));
+					if (!(await lstat(join(staging, name)).catch(() => null))?.isFile()) throw new Error(`The archive does not contain ${name}.`);
+					add(path, join(staging, name));
+				} else add(path, staging);
+			}
+			const destinations = new Set<string>();
+			for (const replacement of replacements) {
+				if (destinations.has(replacement.path)) throw new Error(`Two backup items would restore to ${replacement.path}.`);
+				destinations.add(replacement.path);
+			}
+			replacements.sort((a, b) => b.path.split("/").length - a.path.split("/").length);
+			for (const c of await runtime.projectMounts(input.project)) {
+				if (c.state !== "running" || folders.length === 0) continue;
+				say(`Stopping ${c.name}\n`);
+				await runtime.action(c.id, "stop");
+				stopped.push(c.id);
+			}
+			try {
+				for (const replacement of replacements) {
+					await mkdir(dirname(replacement.path), { recursive: true });
+					if (existsSync(replacement.path)) {
+						await rename(replacement.path, replacement.old);
+						replacement.movedOld = true;
+					}
+					await rename(replacement.prepared, replacement.path);
+					replacement.installed = true;
+				}
+			} catch (err) {
+				try {
+					await rollback(replacements);
+				} catch (rollbackError) {
+					throw new Error(`${(err as Error).message}. ${(rollbackError as Error).message}`);
+				}
+				throw err;
+			}
+			for (const replacement of replacements)
+				if (replacement.movedOld)
+					await rm(replacement.old, { recursive: true, force: true }).catch((err: Error) =>
+						say(`Could not remove old copy ${replacement.old}: ${err.message}\n`),
+					);
+		} finally {
+			for (const staging of stages) await rm(staging, { recursive: true, force: true }).catch(() => {});
 		}
 		for (const item of dumps)
 			say(`${item.label} is kept in the backup. Load it by hand, see the README, so a restore never replaces a running database by surprise.\n`);

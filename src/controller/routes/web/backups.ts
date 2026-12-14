@@ -525,7 +525,12 @@ export function backupRoutes(app: Web<AppState>, hub: Hub, backups: Backups): vo
 		const { stack, backup } = await loadBackup(ctx);
 		const base = `/hosts/${stack.hostId}/stacks/${stack.id}/backups/${backup.id}`;
 		try {
-			const id = await backups.restore(backup, form.getAll("item").map(String), { id: auth.user.id, ip: clientIp(ctx) });
+			const mappings: Record<string, string> = {};
+			for (const item of backup.items) {
+				const path = form.get(`path:${item.id}`);
+				if (typeof path === "string" && path.trim()) mappings[item.id] = path.trim();
+			}
+			const id = await backups.restore(backup, form.getAll("item").map(String), { id: auth.user.id, ip: clientIp(ctx) }, mappings);
 			return redirect(`${base}/tasks/${id}`);
 		} catch (err) {
 			return failed(auth, err, base);
@@ -597,6 +602,6 @@ export async function stackBackupData(hub: Hub, backups: Backups, stack: Stack):
 	try {
 		return { items: await backups.items(stack), itemsError: null };
 	} catch (err) {
-		return { items: null, itemsError: `The volumes of this stack could not be listed: ${(err as Error).message}` };
+		return { items: null, itemsError: `The backup contents of this stack could not be listed: ${(err as Error).message}` };
 	}
 }

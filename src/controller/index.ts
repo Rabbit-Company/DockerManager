@@ -42,6 +42,7 @@ import { assets, FAVICON } from "./ssr/assets.ts";
 import { errorPage } from "./ssr/pages/account.ts";
 import type { AppMiddleware, AppState } from "./types.ts";
 import { ScheduledRuns } from "./schedules.ts";
+import { ReleaseCheck } from "./release.ts";
 
 const csp = (styleNonce: string | null) =>
 	[
@@ -220,7 +221,15 @@ if (import.meta.main) {
 	if (await needsSetup()) setupToken();
 	const failed = (what: string) => (err: Error) => logger.error(`${what} failed: ${err.message}`);
 	scheduledRuns.start();
+	const releases = new ReleaseCheck();
+	releases.onNewer = (release) =>
+		void alerting.controllerRelease(release, VERSION).catch((err: Error) => logger.warn(`Alert for a new release failed: ${err.message}`));
+	const checkRelease = () => {
+		if (config.updates.controllerCheck) void releases.check().catch(failed("Release check"));
+	};
+	checkRelease();
 	const timers = [
+		setInterval(checkRelease, Math.max(1, config.updates.checkHours) * 3_600_000),
 		setInterval(() => void deleteExpiredSessions().catch(failed("Session cleanup")), 3_600_000),
 		setInterval(() => void store.flush().catch(failed("Writing metrics")), 2000),
 		setInterval(() => void store.rollup().catch(failed("Metrics rollup")), 60_000),

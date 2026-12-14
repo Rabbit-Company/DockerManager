@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decryptStream, encryptStream, generateKey } from "../src/agent/backup/crypto.ts";
 import {
+	MANIFEST,
 	deleteBackup,
 	detectEngine,
 	fileName,
@@ -133,7 +134,173 @@ describe("backup and restore with real tar", () => {
 	test("items are the stack files, volumes, real folders and databases", async () => {
 		items = await listItems(runtime, "shop", stackDir, "compose.yaml");
 		expect(items.map((i) => i.id)).toEqual(["files", "volume:shop_data", `bind:${bind}`, "dump:db"]);
+		expect(items[0]!.requirements).toContain("Host-provided mount /etc/localtime → /etc/localtime");
 		expect(items[3]).toMatchObject({ kind: "dump", container: "shop-db-1", engine: "postgres" });
+	});
+
+	test("relative bind folders, bind files and Compose dependencies are saved and restored", async () => {
+		const project = join(root, "complete-stack");
+		const uploads = join(project, "uploads");
+		const config = join(project, "app.conf");
+		const environment = join(project, "service.env");
+		const build = join(project, "build");
+		mkdirSync(uploads, { recursive: true });
+		mkdirSync(build, { recursive: true });
+		writeFileSync(join(uploads, "photo.txt"), "original photo");
+		writeFileSync(config, "original config");
+		writeFileSync(environment, "VALUE=original\n");
+		writeFileSync(join(build, "Dockerfile"), "FROM scratch\n");
+		writeFileSync(
+			join(project, "compose.yaml"),
+			`services:
+  app:
+    build: ./build
+    env_file: ./service.env
+    volumes:
+      - ./uploads:/uploads
+      - ./app.conf:/etc/app.conf
+`,
+		);
+		const local: BackupRuntime = {
+			...runtime,
+			projectMounts: async () => [
+				{
+					id: "c3",
+					name: "complete-app-1",
+					service: "app",
+					image: "app:latest",
+					state: "exited",
+					mounts: [
+						{ type: "bind", name: null, source: uploads, destination: "/uploads", rw: true },
+						{ type: "bind", name: null, source: config, destination: "/etc/app.conf", rw: true },
+					],
+				},
+			],
+		};
+		const found = await listItems(local, "complete", project, "compose.yaml");
+		expect(new Set(found.map((item) => item.id))).toEqual(new Set(["files", `bind:${build}`, `bind:${uploads}`, `file:${config}`, `file:${environment}`]));
+		const set = "dm/h/complete/1";
+		await runBackup(local, { destination, key, set, project: "complete", directory: project, items: found, mode: "stop", host: "h" }, () => {});
+		writeFileSync(join(uploads, "photo.txt"), "changed");
+		writeFileSync(config, "changed");
+		writeFileSync(environment, "VALUE=changed\n");
+		await restoreBackup(local, { destination, key, set, project: "complete", directory: project, items: found.map((item) => item.id) }, () => {});
+		expect(readFileSync(join(uploads, "photo.txt"), "utf8")).toBe("original photo");
+		expect(readFileSync(config, "utf8")).toBe("original config");
+		expect(readFileSync(environment, "utf8")).toBe("VALUE=original\n");
+		const mapped = join(project, "mapped", "app.conf");
+		await restoreBackup(
+			local,
+			{ destination, key, set, project: "complete", directory: project, items: [`file:${config}`], mappings: { [`file:${config}`]: mapped } },
+			() => {},
+		);
+		expect(readFileSync(mapped, "utf8")).toBe("original config");
+		await verifyBackup({ destination, key, set }, () => {});
+	});
+
+	test("a missing local Compose dependency prevents an incomplete backup", async () => {
+		const project = join(root, "incomplete-stack");
+		mkdirSync(project, { recursive: true });
+		writeFileSync(join(project, "compose.yaml"), "services:\n  app:\n    image: alpine\n    env_file: ./missing.env\n");
+		await expect(listItems(runtime, "shop", project, "compose.yaml")).rejects.toThrow("missing or is not a regular file or folder");
+	});
+
+	test("duplicate Compose keys are refused instead of silently choosing one", async () => {
+		const project = join(root, "duplicate-stack");
+		mkdirSync(project, { recursive: true });
+		writeFileSync(join(project, "compose.yaml"), "services:\n  app:\n    env_file: ./first.env\n    env_file: ./second.env\n");
+		await expect(listItems(runtime, "shop", project, "compose.yaml")).rejects.toThrow("Map keys must be unique");
+	});
+
+	test("a custom Compose filename is included in stack files", async () => {
+		const project = join(root, "custom-compose");
+		mkdirSync(project);
+		const composeFile = join(project, "production.yaml");
+		writeFileSync(composeFile, "services:\n  app:\n    image: alpine\n");
+		const local: BackupRuntime = {
+			...runtime,
+			projectMounts: async () => [{ id: "custom", name: "custom-app", service: "app", image: "alpine", state: "exited", mounts: [] }],
+		};
+		const found = await listItems(local, "custom", project, "production.yaml");
+		expect(found.map((item) => item.id)).toEqual(["files"]);
+		const set = "dm/h/custom/1";
+		await runBackup(
+			local,
+			{ destination, key, set, project: "custom", directory: project, file: "production.yaml", items: found, mode: "stop", host: "h" },
+			() => {},
+		);
+		rmSync(composeFile);
+		await restoreBackup(local, { destination, key, set, project: "custom", directory: project, items: ["files"] }, () => {});
+		expect(readFileSync(composeFile, "utf8")).toContain("image: alpine");
+	});
+
+	test("a failed replacement rolls earlier restored folders back", async () => {
+		const first = join(root, "rollback-first");
+		const second = join(root, "rollback-second");
+		mkdirSync(first);
+		mkdirSync(second);
+		writeFileSync(join(first, "state.txt"), "saved first");
+		writeFileSync(join(second, "state.txt"), "saved second");
+		const selected: BackupItem[] = [first, second].map((path) => ({ id: `bind:${path}`, kind: "bind", label: path, path }));
+		const actions: string[] = [];
+		let sabotage = false;
+		const local: BackupRuntime = {
+			...runtime,
+			projectMounts: async () => [{ id: "rollback", name: "rollback-app", service: "app", image: "alpine", state: "running", mounts: [] }],
+			action: async (_id, action) => {
+				actions.push(action);
+				if (action === "stop" && sabotage) {
+					const stage = readdirSync(root).find((name) => name.startsWith("rollback-second.dm-restore-"));
+					if (stage) rmSync(join(root, stage), { recursive: true, force: true });
+				}
+			},
+		};
+		const set = "dm/h/rollback/1";
+		await runBackup(local, { destination, key, set, project: "rollback", directory: null, items: selected, mode: "live", host: "h" }, () => {});
+		writeFileSync(join(first, "state.txt"), "current first");
+		writeFileSync(join(second, "state.txt"), "current second");
+		sabotage = true;
+		await expect(
+			restoreBackup(local, { destination, key, set, project: "rollback", directory: null, items: selected.map((item) => item.id) }, () => {}),
+		).rejects.toThrow();
+		expect(readFileSync(join(first, "state.txt"), "utf8")).toBe("current first");
+		expect(readFileSync(join(second, "state.txt"), "utf8")).toBe("current second");
+		expect(actions).toEqual(["stop", "start"]);
+	});
+
+	test("new backups use format 2 and old format 1 remains restorable", async () => {
+		const path = join(root, "legacy-folder");
+		mkdirSync(path);
+		writeFileSync(join(path, "state.txt"), "saved");
+		const item: BackupItem = { id: `bind:${path}`, kind: "bind", label: "legacy folder", path };
+		const set = "dm/h/legacy/1";
+		await runBackup(runtime, { destination, key, set, project: "legacy", directory: null, items: [item], mode: "live", host: "h" }, () => {});
+		const manifestPath = join(dest, set, MANIFEST);
+		const unpack = async () =>
+			JSON.parse(
+				await new Response(
+					new Blob([readFileSync(manifestPath)])
+						.stream()
+						.pipeThrough(decryptStream(key))
+						.pipeThrough(new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>),
+				).text(),
+			) as { format: number };
+		const manifest = await unpack();
+		expect(manifest.format).toBe(2);
+		manifest.format = 1;
+		writeFileSync(
+			manifestPath,
+			await bytes(
+				new Blob([JSON.stringify(manifest)])
+					.stream()
+					.pipeThrough(new CompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>)
+					.pipeThrough(encryptStream(key)),
+			),
+		);
+		writeFileSync(join(path, "state.txt"), "changed");
+		await restoreBackup(runtime, { destination, key, set, project: "legacy", directory: null, items: [item.id] }, () => {});
+		expect(readFileSync(join(path, "state.txt"), "utf8")).toBe("saved");
+		actions.length = 0;
 	});
 
 	test("a stop mode backup dumps first, stops, saves everything encrypted and starts again", async () => {
@@ -163,6 +330,11 @@ describe("backup and restore with real tar", () => {
 		bad[bad.length - 30]! ^= 1;
 		writeFileSync(file, bad);
 		await expect(verifyBackup({ destination, key, set: "dm/h/shop/1" }, () => {})).rejects.toThrow();
+		actions.length = 0;
+		await expect(
+			restoreBackup(runtime, { destination, key, set: "dm/h/shop/1", project: "shop", directory: stackDir, items: ["volume:shop_data"] }, () => {}),
+		).rejects.toThrow();
+		expect(actions).toEqual([]);
 		writeFileSync(file, copy);
 	});
 
