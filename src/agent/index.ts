@@ -118,8 +118,11 @@ async function run(): Promise<void> {
 	}
 }
 
+const args = Bun.argv.slice(2);
+const keyOption = args.indexOf("--key");
+if (keyOption >= 0 && /^[-_A-Za-z0-9]{43}$/.test(args[keyOption + 1] ?? "")) args.splice(keyOption, 2, `--key=${args[keyOption + 1]}`);
 const { positionals, values } = parseArgs({
-	args: Bun.argv.slice(2),
+	args,
 	allowPositionals: true,
 	options: { url: { type: "string" }, token: { type: "string" }, key: { type: "string" }, help: { type: "boolean", short: "h" } },
 });

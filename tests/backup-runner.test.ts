@@ -43,6 +43,17 @@ describe("encryption", () => {
 	});
 });
 
+test("the decrypt command accepts a recovery key that starts with a dash", async () => {
+	const key = `-${"A".repeat(42)}`;
+	const file = join(root, "dash-key.dmbak");
+	writeFileSync(file, await bytes(new Blob(["hello from backup"]).stream().pipeThrough(encryptStream(key))));
+	const proc = Bun.spawnSync([process.execPath, "run", "src/agent/index.ts", "decrypt", "--key", key, file], {
+		cwd: join(import.meta.dir, ".."),
+	});
+	expect(proc.exitCode).toBe(0);
+	expect(proc.stdout.toString()).toBe("hello from backup");
+});
+
 test("helpers", () => {
 	expect(detectEngine("postgres:17.2-alpine")).toBe("postgres");
 	expect(detectEngine("docker.io/library/mariadb:11.4")).toBe("mysql");

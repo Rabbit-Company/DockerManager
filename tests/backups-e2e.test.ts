@@ -157,7 +157,7 @@ describe("backups through the controller and a real agent session", () => {
 		expect(await get(`/hosts/${hostId}/stacks/${stackId}/backups/${backupId}`)).toContain("Backup complete, 2 item(s)");
 
 		const file = backup.items.find((i) => i.id === "files")!.file;
-		const proc = Bun.spawnSync(["sh", "-c", `bun run src/agent/index.ts decrypt --key ${recoveryKey} '${join(dest, backup.setPath, file)}' | tar -tz`], {
+		const proc = Bun.spawnSync(["sh", "-c", `bun run src/agent/index.ts decrypt --key=${recoveryKey} '${join(dest, backup.setPath, file)}' | tar -tz`], {
 			cwd: join(import.meta.dir, ".."),
 		});
 		expect(`exit ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`).toContain(".env");
