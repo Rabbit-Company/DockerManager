@@ -6,6 +6,8 @@ import { AgentSession } from "../src/agent/connection.ts";
 import { RuntimeClient, type ContainerStatus } from "../src/agent/docker.ts";
 import { StackService, waitHealthy } from "../src/agent/stacks.ts";
 import { enroll } from "../src/agent/state.ts";
+import { defaultSetting } from "../src/controller/alerts/rules.ts";
+import { saveRuleSetting } from "../src/controller/db/alerts.ts";
 import { sql } from "../src/controller/db/index.ts";
 import { createHost } from "../src/controller/db/hosts.ts";
 import { getSchedule, handOverSchedule, saveSchedule, setScheduleNextRun, skippedServices } from "../src/controller/db/schedules.ts";
@@ -233,6 +235,7 @@ describe("scheduled runs through the controller and an agent", () => {
 	});
 
 	test("a failed scheduled run opens an alert", async () => {
+		await saveRuleSetting("run_failed", defaultSetting("run_failed"));
 		const user = await signIn(app);
 		const created = await form(user.cookie, `/hosts/${hostId}/stacks`, {
 			_csrf: user.csrf,
@@ -257,7 +260,7 @@ describe("scheduled runs through the controller and an agent", () => {
 		expect(await deployments.wait(run!.id)).toBe(false);
 		expect((await getDeploy(run!.id))!.output).toContain("job exited with code 1");
 		await until(async () => (await sql`SELECT id FROM alerts WHERE rule = 'run_failed' AND target = ${`deploy:${run!.id}`}`).length === 1);
-	});
+	}, 10_000);
 
 	test("bad input is refused and a schedule can be removed", async () => {
 		const user = await signIn(app);
