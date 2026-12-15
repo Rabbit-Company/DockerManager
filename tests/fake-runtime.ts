@@ -78,6 +78,10 @@ export class FakeRuntime {
 	readonly dir = mkdtempSync(join(tmpdir(), "dm-fake-"));
 	readonly socket = join(this.dir, "docker.sock");
 	containers = sampleContainers();
+	images = [
+		{ Id: "sha256:" + "a".repeat(64), RepoTags: ["nginx:1.27.0"], RepoDigests: [], Size: 190_000_000, Created: 1_750_000_000 },
+		{ Id: "sha256:" + "d".repeat(64), RepoTags: ["<none>:<none>"], RepoDigests: [], Size: 5_000_000, Created: 1_740_000_000 },
+	];
 	podman = false;
 	/** Folders of volumes by name, for backups. */
 	volumePaths = new Map<string, string>();
@@ -163,11 +167,15 @@ export class FakeRuntime {
 				BuildCache: [{ Size: 1000 }],
 			});
 		}
-		if (path === "/images/json") {
-			return Response.json([
-				{ Id: "sha256:" + "a".repeat(64), RepoTags: ["nginx:1.27.0"], RepoDigests: [], Size: 190_000_000, Created: 1_750_000_000 },
-				{ Id: "sha256:" + "d".repeat(64), RepoTags: ["<none>:<none>"], RepoDigests: [], Size: 5_000_000, Created: 1_740_000_000 },
-			]);
+		if (path === "/images/json") return Response.json(this.images);
+		const image = /^\/images\/([^/]+)$/.exec(path);
+		if (image && req.method === "DELETE") {
+			const id = decodeURIComponent(image[1]!);
+			if (url.searchParams.get("force") !== "false") return Response.json({ message: "force must be false" }, { status: 400 });
+			if (this.containers.some((container) => container.ImageID === id)) return Response.json({ message: "image is used by a container" }, { status: 409 });
+			if (!this.images.some((entry) => entry.Id === id)) return Response.json({ message: "no such image" }, { status: 404 });
+			this.images = this.images.filter((entry) => entry.Id !== id);
+			return Response.json([{ Deleted: id }]);
 		}
 		const volume = /^\/volumes\/([^/]+)$/.exec(path);
 		if (volume && req.method === "GET") {

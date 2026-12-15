@@ -148,7 +148,7 @@ export type DestinationConfig =
 	| { kind: "smb"; share: string; username: string; password: string; domain?: string; version?: string; path?: string }
 	| { kind: "nfs"; export: string; options?: string; path?: string };
 
-export type BackupItemKind = "volume" | "bind" | "file" | "files" | "dump";
+export type BackupItemKind = "volume" | "bind" | "file" | "files" | "dump" | "sqlite";
 export type DumpEngine = "postgres" | "mysql" | "mongo";
 
 /** Something a backup can hold. Ids are stable, so a plan can remember which items it includes. */
@@ -200,6 +200,7 @@ export interface BackupTarget {
 export interface Methods {
 	"container.action": { params: { id: string; action: ContainerAction; removeVolumes?: boolean }; result: { ok: true } };
 	"container.inspect": { params: { id: string }; result: ContainerDetail };
+	"image.remove": { params: { id: string }; result: { ok: true } };
 	"logs.open": { params: { stream: string; id: string; tail: number }; result: { ok: true } };
 	"logs.close": { params: { stream: string }; result: { ok: true } };
 	/** An interactive shell in a container. Output comes as stream messages, input and size changes as stream.input and stream.resize. */

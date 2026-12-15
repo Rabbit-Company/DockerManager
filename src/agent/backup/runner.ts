@@ -1,11 +1,14 @@
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { BackupItem, BackupMode, BackupResult, BackupResultItem, DestinationConfig, DumpEngine, MountSummary } from "../../shared/protocol.ts";
 import { bytes } from "../../shared/units.ts";
 import { decryptStream, encryptStream } from "./crypto.ts";
 import { openStore, type Store } from "./stores.ts";
 import { composeReferences, hostProvidedPath } from "./inventory.ts";
+import { isSqlite, sqliteFiles, sqliteSnapshot } from "./sqlite.ts";
+import { RuntimeError } from "../docker.ts";
 
 export const MANIFEST = "manifest.json.dmbak";
 
@@ -46,6 +49,7 @@ export function fileName(item: { id: string; kind: string }): string {
 	const hash = new Bun.CryptoHasher("sha256").update(item.id).digest("hex").slice(0, 8);
 	if (item.kind === "files") return "stack-files.tar.gz.dmbak";
 	if (item.kind === "dump") return `dump-${readable}.gz.dmbak`;
+	if (item.kind === "sqlite") return `sqlite-${readable}-${hash}.db.gz.dmbak`;
 	return `${item.kind}-${readable}-${hash}.tar.gz.dmbak`;
 }
 
@@ -96,11 +100,29 @@ export async function listItems(runtime: BackupRuntime, project: string, directo
 		if (ref.path === resolve(directory, file) || ref.path === resolve(directory, ".env")) continue;
 		await addPath(ref.path, ref.label);
 	}
+	const scanned = new Set<string>();
+	for (const item of [...items.values()]) {
+		if (item.kind !== "volume" && item.kind !== "bind" && item.kind !== "file") continue;
+		const source =
+			item.kind === "volume"
+				? await runtime.volumeMountpoint(item.id.slice("volume:".length)).catch((error: unknown) => {
+						if (error instanceof RuntimeError && error.status === 404) return null;
+						throw error;
+					})
+				: item.path;
+		if (!source) continue;
+		const databases = item.kind === "file" ? ((await isSqlite(source)) ? [source] : []) : await sqliteFiles(source);
+		for (const path of databases) {
+			if (scanned.has(path)) continue;
+			scanned.add(path);
+			items.set(`sqlite:${path}`, { id: `sqlite:${path}`, kind: "sqlite", label: `SQLite snapshot of ${basename(path)}`, path });
+		}
+	}
 	if (requirements.size > 0) {
 		const owner = items.get("files") ?? [...items.values()][0];
 		if (owner) owner.requirements = [...requirements];
 	}
-	const order = { files: 0, volume: 1, bind: 2, file: 3, dump: 4 };
+	const order = { files: 0, volume: 1, bind: 2, file: 3, dump: 4, sqlite: 4 };
 	return [...items.values()].sort((a, b) => order[a.kind] - order[b.kind] || a.label.localeCompare(b.label));
 }
 
@@ -168,9 +190,34 @@ export async function runBackup(
 	const results: BackupResultItem[] = [];
 	const stopped: string[] = [];
 	try {
-		const dumps = input.items.filter((i) => i.kind === "dump");
-		const folders = input.items.filter((i) => i.kind !== "dump");
+		const dumps = input.items.filter((i) => i.kind === "dump" || i.kind === "sqlite");
+		const folders = input.items.filter((i) => i.kind !== "dump" && i.kind !== "sqlite");
 		for (const item of dumps) {
+			if (item.kind === "sqlite") {
+				if (!item.path || !(await isSqlite(item.path))) throw new Error(`${item.label} is no longer a SQLite database.`);
+				say(`Snapshotting ${item.label}\n`);
+				const temporary = await mkdtemp(join(tmpdir(), "dm-sqlite-"));
+				try {
+					const snapshot = join(temporary, "snapshot.db");
+					await sqliteSnapshot(item.path, snapshot);
+					const file = fileName(item);
+					const saved = await store(target, `${input.set}/${file}`, Bun.file(snapshot).stream(), input.key);
+					results.push({
+						id: item.id,
+						kind: item.kind,
+						label: item.label,
+						path: item.path,
+						file,
+						...saved,
+						warning: item.warning,
+						requirements: item.requirements,
+					});
+					say(`  ${bytes(saved.bytes)}\n`);
+				} finally {
+					await rm(temporary, { recursive: true, force: true });
+				}
+				continue;
+			}
 			if (!item.container || !item.engine) throw new Error(`${item.label} names no container.`);
 			say(`Dumping ${item.label}\n`);
 			const cli = await runtime.cli();
@@ -356,8 +403,8 @@ export async function restoreBackup(
 		const manifest = await readManifest(target, input.set, input.key);
 		const chosen = manifest.items.filter((i) => input.items.includes(i.id));
 		if (chosen.length === 0) throw new Error("None of the chosen items are in this backup.");
-		const dumps = chosen.filter((i) => i.kind === "dump");
-		const folders = chosen.filter((i) => i.kind !== "dump");
+		const dumps = chosen.filter((i) => i.kind === "dump" || i.kind === "sqlite");
+		const folders = chosen.filter((i) => i.kind !== "dump" && i.kind !== "sqlite");
 		const paths = new Map<string, string>();
 		for (const item of folders) {
 			if (item.kind === "volume") continue;
@@ -441,7 +488,9 @@ export async function restoreBackup(
 			for (const staging of stages) await rm(staging, { recursive: true, force: true }).catch(() => {});
 		}
 		for (const item of dumps)
-			say(`${item.label} is kept in the backup. Load it by hand, see the README, so a restore never replaces a running database by surprise.\n`);
+			say(
+				`${item.label} is kept in the backup. ${item.kind === "sqlite" ? "Place its decrypted .db file after stopping the application" : "Load it by hand, see the README"}, so a restore never replaces a running database by surprise.\n`,
+			);
 		say("Restore complete.\n");
 	} finally {
 		for (const id of stopped) {

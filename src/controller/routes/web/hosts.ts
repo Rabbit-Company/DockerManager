@@ -1,6 +1,6 @@
 import type { Web } from "@rabbit-company/web";
 import { CONTAINER_ACTIONS, type ContainerAction, type ContainerDetail } from "../../../shared/protocol.ts";
-import { checkHostName, isContainerRef } from "../../../shared/validate.ts";
+import { checkHostName, isContainerRef, isImageId } from "../../../shared/validate.ts";
 import { checkCsrf, clientIp, field, formData, NO_STORE, page, redirect, safeNext, type Auth } from "../../auth.ts";
 import { config } from "../../config.ts";
 import { audit, listAudit } from "../../db/audit.ts";
@@ -230,6 +230,28 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 		}
 		flash(auth, { kind: "ok", text: "Saved." });
 		return redirect(`/hosts/${host.id}?tab=settings`);
+	});
+
+	app.post("/hosts/:id/images/remove", async (ctx) => {
+		const auth = await requireAuth(ctx);
+		if (auth instanceof Response) return auth;
+		const form = await formData(ctx);
+		checkCsrf(auth, form);
+		const host = await loadHost(ctx);
+		const id = field(form, "image");
+		if (!isImageId(id)) throw badRequest("Choose an image by its full ID.");
+		const image = hub.snapshot(host.id)?.images.find((item) => item.id === id);
+		const name = image?.tags[0] ?? id.slice(0, 19);
+		try {
+			await hub.request(host.id, "image.remove", { id }, 60_000);
+			await audit({ userId: auth.user.id, hostId: host.id, action: "image.remove", target: id, ip: clientIp(ctx) });
+			await hub.request(host.id, "snapshot.refresh", {}, 30_000).catch(() => {});
+			flash(auth, { kind: "ok", text: `Removed image ${name}.` });
+		} catch (err) {
+			await audit({ userId: auth.user.id, hostId: host.id, action: "image.remove", target: id, ok: false, detail: (err as Error).message, ip: clientIp(ctx) });
+			flash(auth, { kind: "error", text: `Could not remove image ${name}. ${failure(err)}` });
+		}
+		return redirect(`/hosts/${host.id}?tab=images`);
 	});
 
 	app.post("/hosts/:id/agent/update", async (ctx) => {

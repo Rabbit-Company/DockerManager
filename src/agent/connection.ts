@@ -14,7 +14,7 @@ import type { SystemPackages } from "./system.ts";
 import { openExecConsole, type ConsoleHandle } from "./console.ts";
 import { selfUpdate, type SelfUpdateInput } from "./self-update.ts";
 import { consoleSize } from "../shared/protocol.ts";
-import { isContainerRef } from "../shared/validate.ts";
+import { isContainerRef, isImageId } from "../shared/validate.ts";
 import { VERSION } from "../shared/version.ts";
 import { RuntimeError, type RuntimeClient } from "./docker.ts";
 import type { SampleBuffer } from "./metrics.ts";
@@ -303,6 +303,11 @@ export class AgentSession {
 			}
 			case "container.inspect":
 				return await this.runtime.inspect(ref(params.id));
+			case "image.remove":
+				if (typeof params.id !== "string" || !isImageId(params.id)) throw new Error("Choose an image by its full ID.");
+				await this.runtime.removeImage(params.id);
+				this.scheduleSnapshot();
+				return { ok: true } satisfies Methods["image.remove"]["result"];
 			case "logs.open":
 				return this.openLogs(String(params.stream ?? ""), ref(params.id), Number(params.tail ?? 200));
 			case "logs.close":

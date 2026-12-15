@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,6 +76,67 @@ test("helpers", () => {
 	]);
 	expect(() => mountCommand({ kind: "nfs", export: "nas:/x", options: "rw;rm -rf /" }, tmp, null)).toThrow("not allowed");
 	expect(() => mountCommand({ kind: "smb", share: "nas/backup", username: "u", password: "p" }, tmp, "/c")).toThrow("//server/share");
+});
+
+test("detects a SQLite database in a bind mount and snapshots committed WAL data while running", async () => {
+	const project = join(root, "sqlite-stack");
+	const data = join(project, "data");
+	const destination: DestinationConfig = { kind: "local", path: join(root, "sqlite-backups") };
+	mkdirSync(data, { recursive: true });
+	writeFileSync(join(project, "compose.yaml"), "services:\n  app:\n    image: app:latest\n    volumes:\n      - ./data:/app/data\n");
+	const source = join(data, "state.custom");
+	const writer = new Database(source);
+	try {
+		writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('first')");
+		const runtime: BackupRuntime = {
+			projectMounts: async () => [
+				{
+					id: "app",
+					name: "app",
+					service: "app",
+					image: "app:latest",
+					state: "running",
+					mounts: [{ type: "bind", name: null, source: data, destination: "/app/data", rw: true }],
+				},
+			],
+			volumeMountpoint: async () => data,
+			action: async () => {
+				throw new Error("The container should keep running");
+			},
+			cli: async () => "docker",
+			socket: "/tmp/docker.sock",
+		};
+		const items = await listItems(runtime, "sqlite-stack", project, "compose.yaml");
+		const snapshot = items.find((item) => item.kind === "sqlite");
+		expect(snapshot).toMatchObject({ id: `sqlite:${source}`, path: source });
+		writer.exec("INSERT INTO events VALUES ('second')");
+		const key = generateKey();
+		const set = "dm/sqlite/1";
+		const result = await runBackup(
+			runtime,
+			{ destination, key, set, project: "sqlite-stack", directory: project, items: [snapshot!], mode: "live", host: "h" },
+			() => {},
+		);
+		expect(result.items).toHaveLength(1);
+		await verifyBackup({ destination, key, set }, () => {});
+		const store = new FileStore(destination.path);
+		const gunzip = new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>;
+		const plain = await bytes(store.read(`${set}/${result.items[0]!.file}`).pipeThrough(decryptStream(key)).pipeThrough(gunzip));
+		const recovered = Database.deserialize(plain, { readonly: true });
+		try {
+			expect(recovered.query("SELECT value FROM events ORDER BY rowid").all()).toEqual([{ value: "first" }, { value: "second" }]);
+		} finally {
+			recovered.close();
+		}
+		let output = "";
+		await restoreBackup(runtime, { destination, key, set, project: "sqlite-stack", directory: project, items: [snapshot!.id] }, (line) => {
+			output += line;
+		});
+		expect(output).toContain("Place its decrypted .db file after stopping the application");
+		expect(writer.query("SELECT count(*) AS count FROM events").get()).toEqual({ count: 2 });
+	} finally {
+		writer.close();
+	}
 });
 
 test("SMB credentials are written to a private file and removed after mounting", async () => {

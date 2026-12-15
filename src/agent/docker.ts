@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { isImageId } from "../shared/validate.ts";
 import type {
 	ContainerAction,
 	DiskUsage,
@@ -297,6 +298,33 @@ export class RuntimeClient {
 
 	async inspect(id: string): Promise<ContainerDetail> {
 		return toContainerDetail(await this.json(`/containers/${encodeURIComponent(id)}/json`));
+	}
+
+	/** Recheck every container immediately before asking the engine to remove an image without force. */
+	async removeImage(id: string): Promise<void> {
+		if (!isImageId(id)) throw new Error("Choose an image by its full ID.");
+		const [images, containers] = await Promise.all([this.json<Json[]>("/images/json"), this.json<Json[]>("/containers/json", { all: true })]);
+		const fullId = id.replace(/^sha256:/, "").toLowerCase();
+		if (
+			!images.some(
+				(image) =>
+					String(image.Id)
+						.replace(/^sha256:/, "")
+						.toLowerCase() === fullId,
+			)
+		)
+			throw new RuntimeError(404, "This image no longer exists on the host.");
+		if (
+			containers.some(
+				(container) =>
+					String(container.ImageID ?? "")
+						.replace(/^sha256:/, "")
+						.toLowerCase() === fullId,
+			)
+		)
+			throw new RuntimeError(409, "This image is used by a container, including a stopped container.");
+		const response = await this.request("DELETE", `/images/${encodeURIComponent(id)}`, { force: false });
+		await response.body?.cancel();
 	}
 
 	async action(id: string, action: ContainerAction, removeVolumes = false): Promise<void> {

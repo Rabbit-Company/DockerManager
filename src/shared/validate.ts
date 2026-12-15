@@ -34,3 +34,8 @@ export function checkTotpCode(value: string): Check {
 export function isContainerRef(value: string): boolean {
 	return /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value);
 }
+
+/** Image removal only accepts a complete content ID, never a mutable tag or shortened ID. */
+export function isImageId(value: string): boolean {
+	return /^(?:sha256:)?[a-fA-F0-9]{64}$/.test(value);
+}

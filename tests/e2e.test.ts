@@ -80,6 +80,43 @@ describe("agent and controller over a real socket", () => {
 		expect(hub.snapshot(hostId)!.containers.map((c) => c.name)).toEqual(["backup-job", "shop-db-1", "shop-web-1"]);
 	});
 
+	test("the Images tab removes only an image unused at request time", async () => {
+		const user = await signIn(app);
+		const unused = "sha256:" + "d".repeat(64);
+		const used = "sha256:" + "a".repeat(64);
+		const path = `/hosts/${hostId}/images/remove`;
+		const post = (image: string) =>
+			fetch(`${base}${path}`, {
+				method: "POST",
+				redirect: "manual",
+				headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: base, Cookie: user.cookie },
+				body: new URLSearchParams({ _csrf: user.csrf, image }),
+			});
+		const before = await (await fetch(`${base}/hosts/${hostId}?tab=images`, { headers: { Cookie: user.cookie } })).text();
+		expect(before).toContain(`name="image" value="${unused}"`);
+		expect(before).not.toContain(`name="image" value="${used}"`);
+		const deleteCount = () => fake.requests.filter((request) => request.startsWith("DELETE /images/")).length;
+		const initialDeletes = deleteCount();
+		expect((await post(used)).status).toBe(303);
+		expect(deleteCount()).toBe(initialDeletes);
+		const stopped = fake.containers.find((container) => container.Names[0] === "/backup-job")!;
+		const original = stopped.ImageID;
+		stopped.ImageID = unused;
+		try {
+			expect((await post(unused)).status).toBe(303);
+			expect(deleteCount()).toBe(initialDeletes);
+			expect(fake.images.some((image) => image.Id === unused)).toBe(true);
+		} finally {
+			stopped.ImageID = original;
+		}
+		expect((await post(unused)).status).toBe(303);
+		expect(fake.images.some((image) => image.Id === unused)).toBe(false);
+		expect(fake.requests.some((request) => request.includes(`/images/${encodeURIComponent(unused)}?force=false`))).toBe(true);
+		const after = await (await fetch(`${base}/hosts/${hostId}?tab=images`, { headers: { Cookie: user.cookie } })).text();
+		expect(after).toContain("Removed image");
+		expect(after).not.toContain(`name="image" value="${unused}"`);
+	});
+
 	test("a stop from the web page reaches the engine and the next snapshot shows it", async () => {
 		const user = await signIn(app);
 		const web = hub.snapshot(hostId)!.containers.find((c) => c.name === "shop-web-1")!;

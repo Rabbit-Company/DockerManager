@@ -50,7 +50,7 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 
 **Backups and transfers**
 
-- Named volumes, folders, stack files and PostgreSQL, MariaDB, MySQL and MongoDB dumps
+- Named volumes, folders, stack files, live SQLite snapshots and PostgreSQL, MariaDB, MySQL and MongoDB dumps
 - Encrypted on the host before upload, to S3 compatible storage, a local folder, SMB or NFS
 - A schedule and retention per stack, with verify and restore
 - A recovery key that decrypts backups without the controller
@@ -153,7 +153,7 @@ Back up `/var/lib/dockermanager`, or the `data` volume with Docker, before you u
 
 The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "DockerManager update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.6.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.7.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -191,6 +191,8 @@ The Storage tab shows each NVMe controller's SMART health, temperature, spare ca
 ## Container console
 
 The Console button of a running container opens a terminal in the browser. The agent starts bash, ash or sh, whichever the image has, as the container's default user, through the same exec API `docker exec -it` uses. Images without a shell, such as distroless ones, say so and end.
+
+The Images tab offers **Remove** for images that no container uses, including untagged images. The agent checks all containers again before deletion and asks Docker or Podman to remove the image without force. An image used by a stopped container is kept too. The engine may refuse removal when another image or build still needs it.
 
 - Only the browser that opened a console can type into it
 - Opening and closing are recorded in the audit log, with how long the session lasted
@@ -250,7 +252,7 @@ Registries that need no login work as they are, also when their token service li
 
 ## Backups
 
-A backup holds the items chosen for a stack: its named volumes, bind mounted folders and files, its compose file and .env, local Compose inputs (such as `env_file`, build contexts, configs, secrets, included files and extended files), and dumps of PostgreSQL, MariaDB or MySQL and MongoDB containers (`pg_dumpall`, `mariadb-dump` or `mysqldump`, `mongodump`, run inside the container with its own credentials). Relative bind mounts such as `./local-folder:/data` are resolved against the Compose file's folder and backed up as host paths. Choose **Everything below** to include new local files and volumes in later backups. Choosing individual items produces a partial backup, marked as such on its details page.
+A backup holds the items chosen for a stack: its named volumes, bind mounted folders and files, its compose file and .env, local Compose inputs (such as `env_file`, build contexts, configs, secrets, included files and extended files), live SQLite snapshots found inside those mounts, and dumps of PostgreSQL, MariaDB or MySQL and MongoDB containers (`pg_dumpall`, `mariadb-dump` or `mysqldump`, `mongodump`, run inside the container with its own credentials). The agent identifies SQLite files by their file header, regardless of extension, and uses SQLite's `VACUUM INTO` to make a consistent standalone copy that includes committed WAL data. Each database appears as its own checkbox, so you can select only the SQLite snapshot. Relative bind mounts such as `./local-folder:/data` are resolved against the Compose file's folder and backed up as host paths. Choose **Everything below** to include new local files, volumes and SQLite databases in later backups. Choosing individual items produces a partial backup, marked as such on its details page.
 
 The agent checks that local Compose inputs exist before a backup starts. Missing or unsupported paths stop the backup rather than being silently omitted. System paths and sockets mounted into containers are listed as host requirements; they are not archived. The stack must have containers for the agent to inspect its actual mounts.
 
@@ -265,13 +267,14 @@ Each destination has its own random 256 bit key, stored encrypted on the control
 ```bash
 dockermanager-agent decrypt --key <recovery key> volume-shop_data-1a2b3c4d.tar.gz.dmbak | tar -xz -C /restore/here
 dockermanager-agent decrypt --key <recovery key> dump-db.gz.dmbak | gunzip > db.sql
+dockermanager-agent decrypt --key <recovery key> sqlite-state.db-12345678.db.gz.dmbak | gunzip > state.db
 ```
 
-In "stop the containers" mode the dumps run first, then the containers of the stack stop, the folders are saved and the containers start again, also when the backup fails. "Keep them running" has no downtime but files that change while they are read can be inconsistent, so rely on the dumps for databases.
+In "stop the containers" mode the database dumps and SQLite snapshots run first, then the containers of the stack stop, the folders are saved and the containers start again, also when the backup fails. "Keep them running" has no downtime but folders and files that change while they are read can be inconsistent, so select the separate dump or SQLite snapshot for a live database.
 
 Plans run on a cron schedule in the controller's time zone (Bun's cron parser, so `@daily`, `MON-FRI` and the like work). Retention keeps the newest backup, then the newest of each of the last N days, weeks and months, so two backups on one day count as one daily backup. Verify decrypts every file and checks it against the hash taken when it was written.
 
-Restore checks and stages the chosen archives before stopping the stack, then replaces each chosen folder or file. If a replacement fails, earlier replacements are rolled back before the containers restart. The restore page shows each host path and lets you map bind mounts and local files to another absolute path. Relative paths in a backup follow the current stack folder. Database dumps are not loaded automatically, so a restore never replaces a running database by surprise. Load one by hand, for example `gunzip < db.sql.gz | docker exec -i shop-db-1 psql -U postgres`. Container images, external services and their credentials still need to be available separately.
+Restore checks and stages the chosen archives before stopping the stack, then replaces each chosen folder or file. If a replacement fails, earlier replacements are rolled back before the containers restart. The restore page shows each host path and lets you map bind mounts and local files to another absolute path. Relative paths in a backup follow the current stack folder. Database dumps and SQLite snapshots are not loaded automatically, so a restore never replaces a running database by surprise. Load a database dump by hand, for example `gunzip < db.sql.gz | docker exec -i shop-db-1 psql -U postgres`. To recover a SQLite snapshot, decrypt it as above, stop the application, move aside the old database and its `-wal` and `-shm` files, put the standalone snapshot at the original database path, check file ownership, then start the application. Container images, external services and their credentials still need to be available separately.
 
 Each backup is a full copy. That keeps restores simple and independent of other backups, at the cost of more storage than an incremental tool.
 

@@ -296,8 +296,8 @@ export function backupsTab(input: {
 						input.items === null
 							? html`<p class="muted small">${input.itemsError ?? "The host is offline, so its backup contents cannot be listed."}</p>`
 							: html`<label class="check"
-										><input type="checkbox" name="all_items" value="1" ${chosen === null ? "checked" : ""} /> Everything below, including new volumes and local
-										files</label
+										><input type="checkbox" name="all_items" value="1" ${chosen === null ? "checked" : ""} /> Everything below, including new volumes, local
+										files and SQLite databases</label
 									>
 									<ul class="check-list">
 										${input.items.map(
@@ -324,13 +324,13 @@ export function backupsTab(input: {
 						<label class="kind-option"
 							><input type="radio" name="mode" value="stop" ${plan?.mode !== "live" ? "checked" : ""} /><span
 								><strong>Stop the containers</strong
-								><small>Consistent files, a short downtime. Database dumps run first, while the database is up.</small></span
+								><small>Consistent files, a short downtime. Database dumps and SQLite snapshots run first, while the database is up.</small></span
 							></label
 						>
 						<label class="kind-option"
 							><input type="radio" name="mode" value="live" ${plan?.mode === "live" ? "checked" : ""} /><span
 								><strong>Keep them running</strong
-								><small>No downtime. Files that change during the backup may be inconsistent, so rely on the database dumps.</small></span
+								><small>No downtime. Files that change during the backup may be inconsistent, so select a database dump or SQLite snapshot.</small></span
 							></label
 						>
 					</fieldset>
@@ -432,7 +432,7 @@ export function backupPage(input: {
 		${
 			usable
 				? html`<div class="actions">
-						<a class="button primary" href="${base}/restore">Restore</a>
+						${backup.items.some((i) => i.kind !== "dump" && i.kind !== "sqlite") ? html`<a class="button primary" href="${base}/restore">Restore</a>` : ""}
 						${backup.mode === "stop" && backup.stackVersion !== null ? html`<a class="button" href="${base}/transfer">Transfer to host</a>` : ""}
 						<form method="post" action="${base}/verify" class="inline">
 							<input type="hidden" name="_csrf" value="${input.csrf}" /><button class="button" type="submit">Verify</button>
@@ -694,15 +694,12 @@ export function moveRunPage(input: { stack: Stack; move: StackMove; target: Host
 
 export function restorePage(input: { stack: Stack; backup: Backup; csrf: string }): SafeHtml {
 	const { stack, backup } = input;
-	const restorable = backup.items.filter((i) => i.kind !== "dump");
-	const dumps = backup.items.filter((i) => i.kind === "dump");
+	const restorable = backup.items.filter((i) => i.kind !== "dump" && i.kind !== "sqlite");
+	const dumps = backup.items.filter((i) => i.kind === "dump" || i.kind === "sqlite");
 	const destination = (item: Backup["items"][number]) => (item.relativePath && stack.directory ? resolve(stack.directory, item.relativePath) : item.path);
 	return html`<section class="panel narrow stack">
 		<p>Restore the backup from <strong>${dateTime(backup.startedAt)}</strong>?</p>
-		<p class="muted">
-			The chosen archives are checked before the containers stop. The selected folders and files are then restored to the paths shown below, and the containers
-			start again.
-		</p>
+		${restorable.length > 0 ? html`<p class="muted">The chosen archives are checked before the containers stop. The selected folders and files are then restored to the paths shown below, and the containers start again.</p>` : ""}
 		<form method="post" action="/hosts/${stack.hostId}/stacks/${stack.id}/backups/${backup.id}/restore" class="stack">
 			<input type="hidden" name="_csrf" value="${input.csrf}" />
 			<ul class="check-list">
@@ -720,7 +717,7 @@ export function restorePage(input: { stack: Stack; backup: Backup; csrf: string 
 						</li>`,
 				)}
 			</ul>
-			${dumps.length > 0 ? html`<p class="muted small">${dumps.map((d) => d.label).join(", ")} stay in the backup. Load a dump by hand when you need it, see the README.</p>` : ""}
+			${dumps.length > 0 ? html`<p class="muted small">${dumps.map((d) => d.label).join(", ")} stay in the backup. Recover database snapshots by hand when you need them, see the README.</p>` : ""}
 			${
 				backup.items.flatMap((item) => item.requirements ?? []).length > 0
 					? html`<p class="muted small">Provide these on the target host: ${backup.items.flatMap((item) => item.requirements ?? []).join(", ")}.</p>`
@@ -730,7 +727,7 @@ export function restorePage(input: { stack: Stack; backup: Backup; csrf: string 
 				Container images, external services and credentials are not stored in this backup. Make sure they are available before starting the restored stack.
 			</p>
 			<div class="actions">
-				<button class="button danger" type="submit">Restore</button>
+				${restorable.length > 0 ? html`<button class="button danger" type="submit">Restore</button>` : ""}
 				<a class="button" href="/hosts/${stack.hostId}/stacks/${stack.id}/backups/${backup.id}">Cancel</a>
 			</div>
 		</form>

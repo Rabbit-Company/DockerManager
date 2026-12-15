@@ -370,9 +370,10 @@ export function offlineNote(view: HostView): SafeHtml {
 	</section>`;
 }
 
-function imagesTab(view: HostView): SafeHtml {
+function imagesTab(view: HostView, csrf: string): SafeHtml {
 	if (!view.snapshot) return offlineNote(view);
-	const used = new Set(view.snapshot.containers.map((c) => c.imageId));
+	const imageKey = (id: string) => id.replace(/^sha256:/, "").toLowerCase();
+	const used = new Set(view.snapshot.containers.map((c) => imageKey(c.imageId)));
 	const images = [...view.snapshot.images].sort((a, b) => b.created - a.created);
 	return html`<div class="table-wrap">
 		<table class="table">
@@ -383,19 +384,31 @@ function imagesTab(view: HostView): SafeHtml {
 					<th class="right">Size</th>
 					<th class="hide-sm">Created</th>
 					<th class="hide-sm">Used</th>
+					<th>Action</th>
 				</tr>
 			</thead>
 			<tbody>
-				${images.map(
-					(i) =>
-						html`<tr>
-							<td class="mono small wrap">${i.tags.length > 0 ? i.tags.join(", ") : html`<span class="muted">untagged</span>`}</td>
-							<td class="mono small">${shortId(i.id)}</td>
-							<td class="right nowrap">${bytes(i.size)}</td>
-							<td class="hide-sm nowrap">${ago(i.created * 1000)}</td>
-							<td class="hide-sm">${used.has(i.id) ? html`<span class="chip chip-ok">in use</span>` : html`<span class="chip">unused</span>`}</td>
-						</tr>`,
-				)}
+				${images.map((i) => {
+					const inUse = used.has(imageKey(i.id));
+					return html`<tr>
+						<td class="mono small wrap">${i.tags.length > 0 ? i.tags.join(", ") : html`<span class="muted">untagged</span>`}</td>
+						<td class="mono small">${shortId(i.id)}</td>
+						<td class="right nowrap">${bytes(i.size)}</td>
+						<td class="hide-sm nowrap">${ago(i.created * 1000)}</td>
+						<td class="hide-sm">${inUse ? html`<span class="chip chip-ok">in use</span>` : html`<span class="chip">unused</span>`}</td>
+						<td>
+							${
+								!inUse && view.online
+									? html`<form method="post" action="/hosts/${view.host.id}/images/remove" class="inline">
+											<input type="hidden" name="_csrf" value="${csrf}" />
+											<input type="hidden" name="image" value="${i.id}" />
+											<button class="button danger small" type="submit" aria-label="Remove image ${shortId(i.id)}">Remove</button>
+										</form>`
+									: ""
+							}
+						</td>
+					</tr>`;
+				})}
 			</tbody>
 		</table>
 	</div>`;
@@ -671,7 +684,7 @@ export function hostPage(
 		tab === "storage"
 			? storageTab(view)
 			: tab === "images"
-				? imagesTab(view)
+				? imagesTab(view, csrf)
 				: tab === "volumes"
 					? volumesTab(view)
 					: tab === "networks"
