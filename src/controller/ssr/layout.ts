@@ -226,9 +226,10 @@ export function shell(options: ShellOptions, content: SafeHtml): string {
 						</div>
 						${options.actions ? html`<div class="page-actions">${options.actions}</div>` : ""}
 					</div>
-					${flashBox(options.flash)} ${content}
+					${content}
 				</main>
 			</div>
+			<div class="toast-stack" data-toasts>${flashBox(options.flash)}</div>
 			<footer class="foot">${APP_NAME} ${VERSION}${footRelease()}</footer>
 		</body>
 	</html>`}`;
@@ -243,8 +244,9 @@ export function bare(title: string, content: SafeHtml, flash?: Flash | null): st
 		<body class="bare">
 			<main class="card-page">
 				<a class="brand brand-large" href="/">${APP_NAME}</a>
-				${flashBox(flash)} ${content}
+				${content}
 			</main>
+			<div class="toast-stack" data-toasts>${flashBox(flash)}</div>
 		</body>
 	</html>`}`;
 }

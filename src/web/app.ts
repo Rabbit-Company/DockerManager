@@ -211,6 +211,44 @@ function copyButtons(): void {
 	});
 }
 
+/** Moves server-rendered messages into a fixed stack without changing the page layout. */
+function toasts(): void {
+	const stack = document.querySelector<HTMLElement>("[data-toasts]");
+	if (!stack) return;
+	const mount = (toast: HTMLElement) => {
+		if (toast.dataset.toastReady) return;
+		toast.dataset.toastReady = "true";
+		if (!toast.hasAttribute("role")) toast.setAttribute("role", toast.classList.contains("flash-error") ? "alert" : "status");
+
+		const content = document.createElement("div");
+		content.className = "toast-content";
+		content.append(...toast.childNodes);
+		const close = document.createElement("button");
+		close.className = "toast-close";
+		close.type = "button";
+		close.setAttribute("aria-label", "Dismiss message");
+		close.textContent = "×";
+		const progress = document.createElement("span");
+		progress.className = "toast-progress";
+		progress.setAttribute("aria-hidden", "true");
+		progress.addEventListener("animationend", () => toast.remove());
+		close.addEventListener("click", () => toast.remove());
+		toast.append(content, close, progress);
+		stack.append(toast);
+	};
+
+	for (const toast of document.querySelectorAll<HTMLElement>(".flash")) mount(toast);
+	new MutationObserver((records) => {
+		for (const record of records) {
+			for (const node of record.addedNodes) {
+				if (!(node instanceof HTMLElement)) continue;
+				if (node.matches(".flash")) mount(node);
+				for (const toast of node.querySelectorAll<HTMLElement>(".flash")) mount(toast);
+			}
+		}
+	}).observe(document.body, { childList: true, subtree: true });
+}
+
 /** Counts down to a time in the page, then reloads it, such as the firewall's time to keep new rules. */
 function countdowns(): void {
 	const nodes = [...document.querySelectorAll<HTMLElement>("[data-countdown-until]")];
@@ -253,6 +291,7 @@ function menus(): void {
 }
 
 function main(): void {
+	toasts();
 	copyButtons();
 	navToggle();
 	menus();

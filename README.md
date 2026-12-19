@@ -117,6 +117,8 @@ Set `DOMAIN` and `TZ` in `docker-compose.yml` first.
 
 ### From source
 
+Use Bun 1.5.0.
+
 ```bash
 bun install
 bun run dev        # http://localhost:3000, data in data/controller.sqlite
@@ -358,7 +360,7 @@ Put the controller behind HTTPS. Over plain HTTP the agent secret and session co
 ```bash
 bun test                          # in-memory SQLite, includes an end to end test with a fake Docker engine
 TEST_DATABASE=postgres bun test   # the same on PGlite
-bunx tsc --noEmit -p .
+bun run typecheck                 # bun check
 bun run format                    # bun fmt, with the settings in .prettierrc.json
 bun run build                     # dist/controller, dist/agent-linux-x64, dist/agent-linux-arm64
 ```

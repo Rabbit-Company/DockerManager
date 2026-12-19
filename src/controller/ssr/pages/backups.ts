@@ -630,11 +630,11 @@ export function movePage(input: {
 					>
 					${
 						(input.alwaysRestart ?? []).length > 0
-							? html`<p class="flash flash-info small">
+							? html`<div class="flash flash-info small">
 									${(input.alwaysRestart ?? []).join(", ")} ${(input.alwaysRestart ?? []).length === 1 ? "uses" : "use"} <code>restart: always</code>. Docker
 									starts such containers again when the old host reboots or Docker restarts, even when stopped. If you keep them, remove the old stack soon or
 									two copies may run.
-								</p>`
+								</div>`
 							: ""
 					}
 				</fieldset>
