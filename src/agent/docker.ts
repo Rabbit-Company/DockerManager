@@ -7,6 +7,7 @@ import type {
 	ContainerSummary,
 	HostFacts,
 	ImageSummary,
+	LogWindowResult,
 	MountSummary,
 	NetworkSummary,
 	PortBinding,
@@ -458,6 +459,80 @@ export class RuntimeClient {
 			}
 		} catch (err) {
 			if (!signal.aborted) throw err;
+		}
+	}
+
+	/**
+	 * Reads the log lines a container wrote between two times, in seconds, without following.
+	 * Stops after `limit` lines and says so with `truncated`. When the window holds no lines,
+	 * `earliest` is the time of the oldest line Docker still keeps, or null when there is none,
+	 * so the browser can tell a quiet window from one that rotation or a recreate took away.
+	 */
+	async windowLogs(id: string, since: number, until: number, limit: number, signal: AbortSignal, onText: (text: string) => void): Promise<LogWindowResult> {
+		const ref = encodeURIComponent(id);
+		const detail = await this.json(`/containers/${ref}/json`);
+		const tty = detail.Config?.Tty === true;
+		let lines = 0;
+		const truncated = await this.readLogs(ref, tty, { since, until }, signal, (text) => {
+			let start = 0;
+			let end: number;
+			while ((end = text.indexOf("\n", start)) !== -1) {
+				lines++;
+				if (lines >= limit) {
+					onText(text.slice(0, end + 1));
+					return false;
+				}
+				start = end + 1;
+			}
+			onText(text);
+			return true;
+		});
+		const result: LogWindowResult = { lines, truncated };
+		if (lines === 0 && !signal.aborted) {
+			let first = "";
+			await this.readLogs(ref, tty, {}, signal, (text) => {
+				first += text;
+				return !first.includes(" ") && first.length < 64;
+			});
+			result.earliest = /^\S+/.exec(first)?.[0] ?? null;
+		}
+		return result;
+	}
+
+	/** Reads a container's log without following. `onText` returns false to stop early, and the result says whether it did. */
+	private async readLogs(
+		ref: string,
+		tty: boolean,
+		window: { since?: number; until?: number },
+		signal: AbortSignal,
+		onText: (text: string) => boolean,
+	): Promise<boolean> {
+		const stop = new AbortController();
+		const abort = () => stop.abort();
+		signal.addEventListener("abort", abort, { once: true });
+		const query: Record<string, string | number | boolean> = { follow: false, stdout: true, stderr: true, timestamps: true };
+		if (window.since !== undefined) query.since = window.since;
+		if (window.until !== undefined) query.until = window.until;
+		try {
+			const response = await this.request("GET", `/containers/${ref}/logs`, query, stop.signal);
+			if (!response.body) return false;
+			const demux = new LogDemuxer();
+			const decoder = new TextDecoder();
+			for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+				const parts = tty ? [decoder.decode(chunk, { stream: true })] : demux.push(chunk).map((p) => p.text);
+				for (const text of parts) {
+					if (!onText(text)) {
+						stop.abort();
+						return true;
+					}
+				}
+			}
+			return false;
+		} catch (err) {
+			if (stop.signal.aborted) return !signal.aborted;
+			throw err;
+		} finally {
+			signal.removeEventListener("abort", abort);
 		}
 	}
 

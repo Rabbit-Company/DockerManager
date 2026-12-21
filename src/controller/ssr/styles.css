@@ -1489,6 +1489,47 @@ details summary h2 {
 	flex-wrap: wrap;
 }
 
+.logs-mode {
+	margin: 4px 0 8px;
+}
+
+.logs-actions {
+	align-items: center;
+}
+
+.logs-filter {
+	width: 200px;
+	min-height: 30px;
+	padding: 3px 8px;
+	font-size: 0.85rem;
+}
+
+.log-output[hidden] {
+	display: none;
+}
+
+.log-output mark {
+	background: #e6c45c;
+	color: #0a0e14;
+	border-radius: 2px;
+}
+
+.logs-window {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+	padding: 6px 6px 6px 10px;
+	border: 1px solid var(--border);
+	border-left: 3px solid var(--series-1);
+	border-radius: 6px;
+}
+
+.logs-window[hidden] {
+	display: none;
+}
+
 .log-output {
 	height: 600px;
 	overflow: auto;
@@ -1804,6 +1845,10 @@ body.bare {
 
 	.log-output {
 		height: 440px;
+	}
+
+	.logs-filter {
+		width: 100%;
 	}
 }
 

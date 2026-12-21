@@ -196,12 +196,22 @@ export interface BackupTarget {
 	set: string;
 }
 
+/** How a log window read ended. Earliest is Docker's time of the oldest kept line, sent only when the window was empty. */
+export interface LogWindowResult {
+	lines: number;
+	/** The window holds more lines than the limit. */
+	truncated: boolean;
+	earliest?: string | null;
+}
+
 /** Commands the controller may ask an agent to run, with their parameters and results. */
 export interface Methods {
 	"container.action": { params: { id: string; action: ContainerAction; removeVolumes?: boolean }; result: { ok: true } };
 	"container.inspect": { params: { id: string }; result: ContainerDetail };
 	"image.remove": { params: { id: string }; result: { ok: true } };
 	"logs.open": { params: { stream: string; id: string; tail: number }; result: { ok: true } };
+	/** Log lines from a time window, in seconds, without following. The stream's end carries a LogWindowResult. */
+	"logs.window": { params: { stream: string; id: string; since: number; until: number; limit: number }; result: { ok: true } };
 	"logs.close": { params: { stream: string }; result: { ok: true } };
 	/** An interactive shell in a container. Output comes as stream messages, input and size changes as stream.input and stream.resize. */
 	"console.open": { params: { stream: string; id: string; cols: number; rows: number }; result: { ok: true } };
@@ -480,14 +490,36 @@ export type BrowserMessage =
 	| { type: "auth"; csrf: string }
 	| { type: "watch"; topics: string[] }
 	| { type: "logs.open"; host: number; container: string; tail: number }
+	| { type: "logs.window"; host: number; container: string; since: number; until: number; limit: number }
 	| { type: "logs.close"; stream: string }
 	| { type: "console.open"; host: number; container: string; cols: number; rows: number }
 	| { type: "console.input"; stream: string; data: string }
 	| { type: "console.resize"; stream: string; cols: number; rows: number }
 	| { type: "console.close"; stream: string };
 
+/** The longest log window one request reads, so a year long zoom does not stream gigabytes. */
+export const MAX_LOG_WINDOW = 400 * 86_400;
+export const MAX_LOG_WINDOW_LINES = 5000;
+
+/** A window of whole seconds, since before until, and a line limit the agent accepts. */
+export function logWindow(since: unknown, until: unknown, limit: unknown): boolean {
+	return (
+		Number.isInteger(since) &&
+		Number.isInteger(until) &&
+		Number.isInteger(limit) &&
+		(since as number) > 0 &&
+		(until as number) > (since as number) &&
+		(until as number) - (since as number) <= MAX_LOG_WINDOW &&
+		(limit as number) >= 1 &&
+		(limit as number) <= MAX_LOG_WINDOW_LINES
+	);
+}
+
 export function parseBrowserMessage(raw: string | Buffer): BrowserMessage | null {
-	const message = parse(raw, new Set(["auth", "watch", "logs.open", "logs.close", "console.open", "console.input", "console.resize", "console.close"]));
+	const message = parse(
+		raw,
+		new Set(["auth", "watch", "logs.open", "logs.window", "logs.close", "console.open", "console.input", "console.resize", "console.close"]),
+	);
 	if (message === null) return null;
 	if (message.type === "auth") {
 		if (typeof message.csrf !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(message.csrf)) return null;
@@ -495,6 +527,8 @@ export function parseBrowserMessage(raw: string | Buffer): BrowserMessage | null
 		if (!Array.isArray(message.topics) || message.topics.length > 50 || !message.topics.every((t) => typeof t === "string" && t.length <= 100)) return null;
 	} else if (message.type === "logs.open") {
 		if (typeof message.host !== "number" || typeof message.container !== "string" || typeof message.tail !== "number") return null;
+	} else if (message.type === "logs.window") {
+		if (typeof message.host !== "number" || typeof message.container !== "string" || !logWindow(message.since, message.until, message.limit)) return null;
 	} else if (message.type === "console.open") {
 		if (typeof message.host !== "number" || typeof message.container !== "string" || consoleSize(message.cols, message.rows) === null) return null;
 	} else if (message.type === "console.input") {

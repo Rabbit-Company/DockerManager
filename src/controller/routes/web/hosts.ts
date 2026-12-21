@@ -4,7 +4,7 @@ import { checkHostName, isContainerRef, isImageId } from "../../../shared/valida
 import { checkCsrf, clientIp, field, formData, NO_STORE, page, redirect, safeNext, type Auth } from "../../auth.ts";
 import { config } from "../../config.ts";
 import { audit, listAudit } from "../../db/audit.ts";
-import { HOST_TARGET, isRange, MIN_WINDOW, readSeries, readWindow } from "../../db/metrics.ts";
+import { chartView, HOST_TARGET, isRange, MIN_WINDOW, readSeries, readWindow } from "../../db/metrics.ts";
 import { getVersion, listAllStacks, listStacks, type Stack } from "../../db/stacks.ts";
 import { countUpdates } from "../../ssr/pages/updates.ts";
 import type { Updates } from "../../updates.ts";
@@ -186,7 +186,7 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 		const params = new URL(ctx.req.url).searchParams;
 		const requested = params.get("tab");
 		const tab = isHostTab(requested) ? requested : "containers";
-		const range = params.get("range");
+		const charts = chartView(params);
 		const stacks = await listStacks(host.id);
 		return render(
 			hub,
@@ -198,7 +198,8 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 				hostId: host.id,
 			},
 			hostPage(hostView(hub, host), tab, auth.session.csrf, {
-				range: isRange(range) ? range : "1h",
+				range: charts.range,
+				window: charts.window,
 				stacks: new Map(stacks.map((s) => [s.name, s.id])),
 				updateCommand: agentUpdateCommand(),
 				body:
@@ -338,10 +339,7 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 				latest: hub.latest(host.id),
 				disk: hub.disk(host.id),
 				cpus: hub.latest(host.id)?.host?.cpus ?? (hub.facts(host.id) ?? host.facts)?.cpus ?? null,
-				range: (() => {
-					const r = new URL(ctx.req.url).searchParams.get("range");
-					return isRange(r) ? r : "1h";
-				})(),
+				...chartView(new URL(ctx.req.url).searchParams),
 			}),
 		);
 	});

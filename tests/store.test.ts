@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { MetricsSample } from "../src/shared/protocol.ts";
 import { sql } from "../src/controller/db/index.ts";
 import { createHost } from "../src/controller/db/hosts.ts";
-import { HOST_TARGET, MetricsStore, readSeries, readWindow, rowsFromSample, WINDOW_POINTS } from "../src/controller/db/metrics.ts";
+import { chartView, HOST_TARGET, MetricsStore, readSeries, readWindow, rowsFromSample, WINDOW_POINTS } from "../src/controller/db/metrics.ts";
 
 function sample(t: number, cpu: number, mem = 100): MetricsSample {
 	return {
@@ -108,5 +108,33 @@ describe("metrics store", () => {
 		const [hours] = await sql`SELECT COUNT(*) AS n FROM metrics_1h WHERE host_id = ${host.id}`;
 		expect(Number(left.n)).toBe(0);
 		expect(Number(hours.n)).toBe(0);
+	});
+});
+
+describe("chart view of a page address", () => {
+	const now = 1_800_000_000;
+	const view = (query: string) => chartView(new URLSearchParams(query), now);
+
+	test("keeps a valid range and leaves the window out without from and to", () => {
+		expect(view("range=7d")).toEqual({ range: "7d", window: null });
+		expect(view("range=nope")).toEqual({ range: "1h", window: null });
+		expect(view(`from=${now - 600}`)).toEqual({ range: "1h", window: null });
+		expect(view(`from=${now - 600}&to=${now - 900}`)).toEqual({ range: "1h", window: null });
+		expect(view(`from=x&to=${now}`)).toEqual({ range: "1h", window: null });
+	});
+
+	test("opens on a window, ending by now and at least a minute wide", () => {
+		expect(view(`from=${now - 900}&to=${now - 300}`)).toEqual({ range: "1h", window: { from: now - 900, to: now - 300 } });
+		expect(view(`from=${now - 600}&to=${now + 300}`)).toEqual({ range: "1h", window: { from: now - 600, to: now } });
+		expect(view(`from=${now - 20}&to=${now - 10}`)).toEqual({ range: "1h", window: { from: now - 70, to: now - 10 } });
+	});
+
+	test("widens the range to the shortest that holds the window's start", () => {
+		expect(view(`range=1h&from=${now - 3 * 86_400}&to=${now - 3 * 86_400 + 600}`)).toEqual({
+			range: "7d",
+			window: { from: now - 3 * 86_400, to: now - 3 * 86_400 + 600 },
+		});
+		expect(view(`range=30d&from=${now - 600}&to=${now}`).range).toBe("30d");
+		expect(view(`from=${now - 400 * 86_400}&to=${now - 399 * 86_400}`)).toEqual({ range: "1h", window: null });
 	});
 });

@@ -204,6 +204,36 @@ export function isRange(value: string | null | undefined): value is Range {
 	return typeof value === "string" && Object.hasOwn(RANGES, value);
 }
 
+/** What a page with charts opens on: a named range, and a zoomed window inside it when the link asked for one. */
+export interface ChartView {
+	range: Range;
+	/** In seconds. */
+	window: { from: number; to: number } | null;
+}
+
+/**
+ * Reads range, from and to of a page address. A window needs from and to in whole seconds, from before to.
+ * It is narrowed to end by now and widened to MIN_WINDOW, and the range grows to the shortest that holds
+ * its start, so a link from an alert still opens on the right span days later.
+ */
+export function chartView(params: URLSearchParams, now = Math.floor(Date.now() / 1000)): ChartView {
+	const asked = params.get("range");
+	let range: Range = isRange(asked) ? asked : "1h";
+	const from = Number(params.get("from"));
+	let to = Number(params.get("to"));
+	if (!params.has("from") || !params.has("to") || !Number.isInteger(from) || !Number.isInteger(to) || to <= from) return { range, window: null };
+	to = Math.min(to, now);
+	const start = Math.min(from, to - MIN_WINDOW);
+	const ranges = Object.keys(RANGES) as Range[];
+	const fits = (r: Range) => start >= now - RANGES[r].seconds;
+	if (!fits(range)) {
+		const wider = ranges.find((r) => RANGES[r].seconds > RANGES[range].seconds && fits(r));
+		if (!wider) return { range, window: null };
+		range = wider;
+	}
+	return { range, window: { from: start, to } };
+}
+
 export interface Series {
 	/** The named range, or null for a window picked by zooming. */
 	range: Range | null;

@@ -22,6 +22,17 @@ const STARTUP_GRACE_MS = 3 * 60_000;
 const IGNORED_EXIT = new Set([0, 137, 143]);
 const STORAGE_RULES = new Set<RuleId>(["raid_degraded", "nvme_health", "nvme_wear", "nvme_unavailable"]);
 const STORAGE_FRESH_MS = 20 * 60_000;
+/** Rules whose link opens the charts, and for a container its logs, zoomed to when the trouble started and fired. */
+const WINDOWED_RULES = new Set<RuleId>(["host_cpu", "host_memory", "container_memory", "container_unhealthy", "container_restarting", "container_failed"]);
+/** Time shown before the condition started and after the alert fired. */
+const WINDOW_MARGIN_S = 5 * 60;
+
+/** Adds a chart window to a page link, from and to in seconds. */
+export function windowLink(link: string, from: number, to: number): string {
+	const [path, hash] = link.split("#", 2) as [string, string | undefined];
+	const query = `from=${Math.floor(from)}&to=${Math.ceil(to)}`;
+	return `${path}${path.includes("?") ? "&" : "?"}${query}${hash === undefined ? "" : `#${hash}`}`;
+}
 
 /** Everything that is wrong right now, before the minutes a rule asks for. Pure, so tests can feed it any state. */
 export function conditions(input: {
@@ -257,6 +268,8 @@ export class Alerting {
 			const firingKeys = new Set(firing.map((a) => `${a.rule}|${a.target}`));
 			for (const [key, c] of active) {
 				if (firingKeys.has(key)) continue;
+				const started = this.since.get(key) ?? now;
+				const link = c.link && WINDOWED_RULES.has(c.rule) ? windowLink(c.link, started / 1000 - WINDOW_MARGIN_S, now / 1000 + WINDOW_MARGIN_S) : c.link;
 				const alert = await openAlert({
 					rule: c.rule,
 					target: c.target,
@@ -264,7 +277,7 @@ export class Alerting {
 					severity: RULE[c.rule].severity,
 					title: c.title,
 					detail: c.detail,
-					link: c.link,
+					link,
 				});
 				if (alert) opened.push(alert);
 			}

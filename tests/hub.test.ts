@@ -159,6 +159,24 @@ describe("hub", () => {
 		expect(agent.sent.at(-1)).toMatchObject({ method: "logs.close", params: { stream } });
 	});
 
+	test("relays a log window and how its read ended to the browser", async () => {
+		const { hub } = makeHub();
+		const agent = new FakeSocket();
+		const browser = new FakeSocket();
+		hub.attach(7, agent);
+		const opening = hub.openLogWindow(7, "c0", { since: 100, until: 200, limit: 50 }, browser);
+		const req = agent.sent.at(-1);
+		expect(req).toMatchObject({ method: "logs.window", params: { id: "c0", since: 100, until: 200, limit: 50 } });
+		hub.receive(7, agent, JSON.stringify({ type: "res", id: req.id, ok: true, result: { ok: true } }));
+		const stream = await opening;
+		hub.receive(7, agent, JSON.stringify({ type: "stream", stream, data: "line\n" }));
+		hub.receive(7, agent, JSON.stringify({ type: "stream.end", stream, result: { lines: 1, truncated: false } }));
+		expect(browser.sent.slice(-2)).toEqual([
+			{ type: "logs", stream, data: "line\n" },
+			{ type: "logs.end", stream, error: null, result: { lines: 1, truncated: false } },
+		]);
+	});
+
 	test("ends open log streams when the agent goes away", async () => {
 		const { hub } = makeHub();
 		const agent = new FakeSocket();

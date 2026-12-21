@@ -112,4 +112,24 @@ describe("runtime client against a fake engine", () => {
 		await client.followLogs("shop-db-1", 50, new AbortController().signal, (t) => (text += t));
 		expect(text).toBe("2026-11-16T13:43:20.534123456Z hello from /shop-db-1 tail=50\n2026-11-16T13:43:20.534123456Z a warning on stderr\n");
 	});
+
+	test("reads the log lines of a time window, stops at the limit and finds the oldest kept line of an empty window", async () => {
+		const client = new RuntimeClient(fake.socket);
+		await client.connect();
+		const written = Date.parse("2026-11-16T13:43:20Z") / 1000;
+		let text = "";
+		const all = await client.windowLogs("shop-db-1", written - 60, written + 60, 100, new AbortController().signal, (t) => (text += t));
+		expect(all).toEqual({ lines: 2, truncated: false });
+		expect(text).toBe("2026-11-16T13:43:20.534123456Z hello from /shop-db-1 tail=null\n2026-11-16T13:43:20.534123456Z a warning on stderr\n");
+
+		text = "";
+		const first = await client.windowLogs("shop-db-1", written - 60, written + 60, 1, new AbortController().signal, (t) => (text += t));
+		expect(first).toEqual({ lines: 1, truncated: true });
+		expect(text).toBe("2026-11-16T13:43:20.534123456Z hello from /shop-db-1 tail=null\n");
+
+		text = "";
+		const empty = await client.windowLogs("shop-db-1", written - 3600, written - 60, 100, new AbortController().signal, (t) => (text += t));
+		expect(empty).toEqual({ lines: 0, truncated: false, earliest: "2026-11-16T13:43:20.534123456Z" });
+		expect(text).toBe("");
+	});
 });

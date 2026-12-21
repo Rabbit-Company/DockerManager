@@ -1,6 +1,6 @@
 {
 	"name": "dockermanager",
-	"version": "0.8.0",
+	"version": "0.9.0",
 	"packageManager": "bun@1.5.0",
 	"description": "Manage Docker and Podman hosts from one web interface: monitoring, compose stacks, image updates, encrypted backups, transfers, alerts and firewall",
 	"type": "module",
@@ -12,6 +12,7 @@
 		"start": "bun run src/controller/index.ts",
 		"agent": "bun run src/agent/index.ts",
 		"build": "bun run scripts/build.ts",
+		"bump": "bun run scripts/bump.ts",
 		"migrate": "bun run src/controller/db/migrate.ts",
 		"test": "bun test",
 		"test:postgres": "TEST_DATABASE=postgres bun test",

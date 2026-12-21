@@ -4,7 +4,7 @@ import type { Host } from "../../db/hosts.ts";
 import { ago, bytes, dateTime, portRows, shortId, stateTone, type PortRow } from "../format.ts";
 import { html, type SafeHtml } from "../html.ts";
 import { dot } from "../layout.ts";
-import type { Range } from "../../db/metrics.ts";
+import type { ChartView, Range } from "../../db/metrics.ts";
 import { canSelfUpdate, isOlderVersion, VERSION } from "../../../shared/version.ts";
 import { chartsPanel, containerValues, engineDiskPanel, filesystemsPanel, hostValues, live } from "./metrics.ts";
 
@@ -662,7 +662,7 @@ export function hostPage(
 	view: HostView,
 	tab: HostTab,
 	csrf: string,
-	options: { range?: Range; stacks?: Map<string, number>; body?: SafeHtml; updateCommand?: string } = {},
+	options: { range?: Range; window?: ChartView["window"]; stacks?: Map<string, number>; body?: SafeHtml; updateCommand?: string } = {},
 ): SafeHtml {
 	const range = options.range ?? "1h";
 	const stacks = options.stacks ?? new Map<string, number>();
@@ -675,10 +675,10 @@ export function hostPage(
 		if (!view.online && view.latest === null)
 			return html`${top}
 				<div data-live="host-body">${offlineNote(view)}</div>
-				${chartsPanel({ hostId: view.host.id, target: "", range, path: `/hosts/${view.host.id}?tab=metrics`, cpus: cpusOf(view), heading: "History" })}`;
+				${chartsPanel({ hostId: view.host.id, target: "", range, window: options.window, path: `/hosts/${view.host.id}?tab=metrics`, cpus: cpusOf(view), heading: "History" })}`;
 		return html`${top}
 			<div data-live="host-body">${storagePanels(view)}</div>
-			${chartsPanel({ hostId: view.host.id, target: "", range, path: `/hosts/${view.host.id}?tab=metrics`, cpus: cpusOf(view), heading: "History" })}`;
+			${chartsPanel({ hostId: view.host.id, target: "", range, window: options.window, path: `/hosts/${view.host.id}?tab=metrics`, cpus: cpusOf(view), heading: "History" })}`;
 	}
 	const body =
 		tab === "storage"
@@ -734,6 +734,7 @@ export function containerPage(input: {
 	disk: DiskUsage | null;
 	cpus: number | null;
 	range: Range;
+	window?: ChartView["window"];
 }): SafeHtml {
 	const { summary, detail } = input;
 	const metric = containerValues(
@@ -850,11 +851,12 @@ export function containerPage(input: {
 				</section>
 			</div>
 		</div>
-		${chartsPanel({ hostId: input.hostId, target: summary.name, range: input.range, path: `/hosts/${input.hostId}/containers/${summary.id}`, cpus: input.cpus, heading: "Metrics", hostNetwork: summary.networks.includes("host") })}
-		<section class="panel logs" data-logs data-host="${input.hostId}" data-container="${summary.id}">
+		${chartsPanel({ hostId: input.hostId, target: summary.name, range: input.range, window: input.window, path: `/hosts/${input.hostId}/containers/${summary.id}`, cpus: input.cpus, heading: "Metrics", hostNetwork: summary.networks.includes("host") })}
+		<section class="panel logs" data-logs data-host="${input.hostId}" data-container="${summary.id}" data-container-name="${summary.name}">
 			<div class="logs-head">
 				<h2>Logs</h2>
-				<div class="actions">
+				<div class="actions logs-actions">
+					<input type="search" class="logs-filter" data-logs-filter placeholder="Filter lines" aria-label="Show only the lines that contain this text" />
 					<label class="inline-label"
 						>Lines
 						<select data-logs-tail>
@@ -864,10 +866,18 @@ export function containerPage(input: {
 						</select>
 					</label>
 					<button class="button small" type="button" data-logs-follow aria-pressed="true">Following</button>
+					<button class="button small" type="button" data-logs-download>Download</button>
 					<button class="button small" type="button" data-logs-clear>Clear</button>
 				</div>
 			</div>
+			<p class="logs-mode muted small" data-logs-filter-count hidden></p>
+			<p class="logs-mode muted small" data-logs-hint>Zoom into a metrics chart above to see the logs from that time.</p>
+			<p class="logs-mode logs-window small" data-logs-window hidden>
+				<span data-logs-window-text></span>
+				<button class="button small" type="button" data-logs-live>Back to live logs</button>
+			</p>
 			<pre class="log-output" data-logs-output tabindex="0" aria-live="off">${input.online ? "Connecting..." : "The agent is offline."}</pre>
+			<pre class="log-output" data-logs-filtered tabindex="0" aria-live="off" hidden></pre>
 		</section>`;
 }
 

@@ -22,4 +22,11 @@ test("browser messages are bounded", () => {
 	expect(parseBrowserMessage('{"type":"auth","csrf":"abcdefghijklmnopqrstuvwxyz012345"}')).not.toBeNull();
 	expect(parseBrowserMessage(JSON.stringify({ type: "watch", topics: Array(51).fill("hosts") }))).toBeNull();
 	expect(parseBrowserMessage('{"type":"logs.open","host":"1","container":"x","tail":5}')).toBeNull();
+	const window = { type: "logs.window", host: 1, container: "x", since: 1_700_000_000, until: 1_700_000_300, limit: 500 };
+	expect(parseBrowserMessage(JSON.stringify(window))).toEqual(window as never);
+	expect(parseBrowserMessage(JSON.stringify({ ...window, until: window.since }))).toBeNull();
+	expect(parseBrowserMessage(JSON.stringify({ ...window, since: 1.5 }))).toBeNull();
+	expect(parseBrowserMessage(JSON.stringify({ ...window, limit: 5001 }))).toBeNull();
+	expect(parseBrowserMessage(JSON.stringify({ ...window, limit: 0 }))).toBeNull();
+	expect(parseBrowserMessage(JSON.stringify({ ...window, since: window.until - 401 * 86_400 }))).toBeNull();
 });

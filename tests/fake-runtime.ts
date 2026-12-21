@@ -246,10 +246,17 @@ export class FakeRuntime {
 		if (action === "logs") {
 			const tail = url.searchParams.get("tail");
 			const time = ["1", "true"].includes(url.searchParams.get("timestamps") ?? "") ? "2026-11-16T13:43:20.534123456Z " : "";
+			/** Both lines are from 2026-11-16 13:43:20 UTC, so a since and until around it keeps them, like Docker. */
+			const written = Date.parse("2026-11-16T13:43:20.534Z") / 1000;
+			const since = Number(url.searchParams.get("since") ?? 0);
+			const until = Number(url.searchParams.get("until") ?? Infinity);
+			const kept = written >= since && written <= until;
 			const stream = new ReadableStream<Uint8Array>({
 				start(controller) {
-					controller.enqueue(frame(1, `${time}hello from ${container.Names[0]} tail=${tail}\n`));
-					controller.enqueue(frame(2, `${time}a warning on stderr\n`));
+					if (kept) {
+						controller.enqueue(frame(1, `${time}hello from ${container.Names[0]} tail=${tail}\n`));
+						controller.enqueue(frame(2, `${time}a warning on stderr\n`));
+					}
 					controller.close();
 				},
 			});

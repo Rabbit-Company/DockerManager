@@ -65,6 +65,8 @@ export function chartsPanel(input: {
 	hostId: number;
 	target: string;
 	range: Range;
+	/** A zoomed window to open on, in seconds, as a link from an alert asks. */
+	window?: { from: number; to: number } | null;
 	path: string;
 	cpus: number | null;
 	heading: string;
@@ -79,6 +81,7 @@ export function chartsPanel(input: {
 		data-target="${input.target}"
 		data-range="${input.range}"
 		data-cpus="${input.cpus ?? ""}"
+		${input.window ? html`data-window-from="${input.window.from}" data-window-to="${input.window.to}"` : ""}
 	>
 		<div class="charts-head">
 			<h2>${input.heading}</h2>

@@ -141,6 +141,14 @@ describe("agent and controller over a real socket", () => {
 		expect(page).toContain("SECRET_KEY");
 		expect(page).not.toContain("hunter2");
 		expect(page).toContain("unless-stopped");
+		expect(page).not.toContain("data-window-from");
+
+		const from = Math.floor(Date.now() / 1000) - 2 * 86_400;
+		const zoomed = await (
+			await fetch(`${base}/hosts/${hostId}/containers/${db.id}?from=${from}&to=${from + 600}`, { headers: { Cookie: user.cookie } })
+		).text();
+		expect(zoomed).toContain(`data-window-from="${from}" data-window-to="${from + 600}"`);
+		expect(zoomed).toContain('data-range="7d"');
 	});
 
 	test("browsers get change notices and log lines over /ws", async () => {
@@ -165,6 +173,18 @@ describe("agent and controller over a real socket", () => {
 			.join("");
 		expect(text).toBe("2026-11-16T13:43:20.534123456Z hello from /shop-db-1 tail=25\n2026-11-16T13:43:20.534123456Z a warning on stderr\n");
 		expect(new LogTimeFormatter("UTC").push(text)).toBe("2026-11-16 13:43:20 hello from /shop-db-1 tail=25\n2026-11-16 13:43:20 a warning on stderr\n");
+
+		const written = Date.parse("2026-11-16T13:43:20Z") / 1000;
+		messages.length = 0;
+		ws.send(JSON.stringify({ type: "logs.window", host: hostId, container: db.id, since: written - 60, until: written + 60, limit: 1 }));
+		await until(() => messages.some((m) => m.type === "logs.end"));
+		expect(
+			messages
+				.filter((m) => m.type === "logs")
+				.map((m) => m.data)
+				.join(""),
+		).toBe("2026-11-16T13:43:20.534123456Z hello from /shop-db-1 tail=null\n");
+		expect(messages.find((m) => m.type === "logs.end")).toMatchObject({ error: null, result: { lines: 1, truncated: true } });
 
 		await hub.request(hostId, "container.action", { id: db.id, action: "stop" });
 		await until(() => messages.some((m) => m.type === "changed" && m.topic === `host:${hostId}`));

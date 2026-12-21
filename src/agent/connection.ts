@@ -13,7 +13,7 @@ import {
 import type { SystemPackages } from "./system.ts";
 import { openExecConsole, type ConsoleHandle } from "./console.ts";
 import { selfUpdate, type SelfUpdateInput } from "./self-update.ts";
-import { consoleSize } from "../shared/protocol.ts";
+import { consoleSize, logWindow } from "../shared/protocol.ts";
 import { isContainerRef, isImageId } from "../shared/validate.ts";
 import { VERSION } from "../shared/version.ts";
 import { RuntimeError, type RuntimeClient } from "./docker.ts";
@@ -310,6 +310,9 @@ export class AgentSession {
 				return { ok: true } satisfies Methods["image.remove"]["result"];
 			case "logs.open":
 				return this.openLogs(String(params.stream ?? ""), ref(params.id), Number(params.tail ?? 200));
+			case "logs.window":
+				if (!logWindow(params.since, params.until, params.limit)) throw new Error("The log window is not valid.");
+				return this.openLogWindow(String(params.stream ?? ""), ref(params.id), params.since as number, params.until as number, params.limit as number);
 			case "logs.close":
 				this.logs.get(String(params.stream ?? ""))?.abort();
 				return { ok: true };
@@ -521,6 +524,20 @@ export class AgentSession {
 		this.pipe(
 			stream,
 			(push) => this.runtime.followLogs(id, lines, controller.signal, push),
+			() => this.logs.delete(stream),
+			false,
+		);
+		return { ok: true };
+	}
+
+	private openLogWindow(stream: string, id: string, since: number, until: number, limit: number): { ok: true } {
+		if (!STREAM_ID.test(stream)) throw new Error("Bad stream id.");
+		if (this.logs.size >= MAX_LOG_STREAMS) throw new Error("Too many open log streams on this host.");
+		const controller = new AbortController();
+		this.logs.set(stream, controller);
+		this.pipe(
+			stream,
+			(push) => this.runtime.windowLogs(id, since, until, limit, controller.signal, push),
 			() => this.logs.delete(stream),
 			false,
 		);

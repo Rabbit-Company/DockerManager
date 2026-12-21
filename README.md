@@ -29,6 +29,8 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 
 - CPU, memory, load, network, disk I/O and filesystems for every host and container, sampled every 10 seconds
 - History charts from 1 hour to 1 year: drag to zoom in, pan, open any chart full screen, and a zoomed window loads at the finest detail still stored
+- Zooming into a container's chart shows that container's logs from the same window, read on demand from the host, with a filter and a download as a .log file
+- A zoomed view lives in the page address, so it can be shared, bookmarked or reloaded
 - Image, container, volume and build cache sizes
 - NVMe SMART health and wear, and Linux software RAID state
 
@@ -67,6 +69,7 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 
 - Offline hosts, high CPU or memory, full filesystems, degraded RAID, failing drives, unhealthy or crashed containers, failed backups, deploys and scheduled runs, new image versions
 - Sent to ntfy, Discord, email or a signed webhook
+- CPU, memory and container alerts link to the charts and logs zoomed to five minutes before the trouble started until five minutes after the alert fired
 
 **Security**
 
@@ -155,7 +158,7 @@ Back up `/var/lib/dockermanager`, or the `data` volume with Docker, before you u
 
 The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "DockerManager update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.8.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.9.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 

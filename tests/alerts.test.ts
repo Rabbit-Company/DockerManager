@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { channelValues, deliver, parseChannel, type Notice } from "../src/controller/alerts/channels.ts";
-import { Alerting, conditions } from "../src/controller/alerts/engine.ts";
+import { Alerting, conditions, windowLink } from "../src/controller/alerts/engine.ts";
 import { defaultSetting, RULES, type RuleId } from "../src/controller/alerts/rules.ts";
 import { firingCount } from "../src/controller/alerts/state.ts";
 import { createChannel, firingAlerts, openAlert, recentAlerts, saveRuleSetting } from "../src/controller/db/alerts.ts";
@@ -305,6 +305,12 @@ class FakeSocket implements Socket {
 	close() {}
 }
 
+test("a chart window joins a link's query", () => {
+	expect(windowLink("https://ctl/hosts/1/containers/abc", 100.4, 200.2)).toBe("https://ctl/hosts/1/containers/abc?from=100&to=201");
+	expect(windowLink("https://ctl/hosts/1?tab=metrics", 100, 200)).toBe("https://ctl/hosts/1?tab=metrics&from=100&to=200");
+	expect(windowLink("/hosts/1#logs", 100, 200)).toBe("/hosts/1?from=100&to=200#logs");
+});
+
 describe("the engine", () => {
 	const http = new FakeHttp();
 	afterAll(() => http.stop());
@@ -346,6 +352,10 @@ describe("the engine", () => {
 		expect(mine((await alerting.evaluate(t0)).opened)).toEqual([]);
 		const later = await alerting.evaluate(t0 + 2 * 60_000 + 1000);
 		expect(mine(later.opened).map((a) => a.title)).toEqual(["engine-host: web is unhealthy"]);
+		const fired = t0 + 2 * 60_000 + 1000;
+		expect(mine(later.opened)[0]!.link).toBe(
+			`https://ctl/hosts/${host.id}/containers/${container("web").id}?from=${Math.floor(t0 / 1000) - 300}&to=${Math.ceil(fired / 1000) + 300}`,
+		);
 		expect(firingCount()).toBeGreaterThanOrEqual(1);
 		expect(http.received.some((r) => JSON.parse(r.body).alert?.title === "engine-host: web is unhealthy")).toBe(true);
 		expect(mine((await alerting.evaluate(t0 + 3 * 60_000)).opened)).toEqual([]);
@@ -354,6 +364,7 @@ describe("the engine", () => {
 		const away = await alerting.evaluate(t0 + 4 * 60_000);
 		expect(mine(away.resolved)).toEqual([]);
 		expect(mine(away.opened).map((a) => a.rule)).toEqual(["host_offline"]);
+		expect(mine(away.opened)[0]!.link).toBe(`https://ctl/hosts/${host.id}`);
 		const ws2 = new FakeSocket();
 		hub.attach(host.id, ws2);
 		hub.receive(host.id, ws2, snap("Up 6 minutes (healthy)"));

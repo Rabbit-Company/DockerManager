@@ -244,6 +244,19 @@ export function agentRoutes(app: Web<AppState>, hub: Hub): void {
 					(stream) => socket.send(JSON.stringify({ type: "logs.opened", stream })),
 					(err: Error) => socket.send(JSON.stringify({ type: "logs.end", stream: null, error: err.message })),
 				);
+			} else if (msg.type === "logs.window") {
+				if (!isContainerRef(msg.container)) return;
+				hub.openLogWindow(msg.host, msg.container, { since: msg.since, until: msg.until, limit: msg.limit }, socket).then(
+					(stream) => socket.send(JSON.stringify({ type: "logs.opened", stream })),
+					(err: Error) =>
+						socket.send(
+							JSON.stringify({
+								type: "logs.end",
+								stream: null,
+								error: /Unknown method/.test(err.message) ? "Update the agent on this host to read logs from a time window." : err.message,
+							}),
+						),
+				);
 			} else if (msg.type === "logs.close") {
 				hub.closeLogs(msg.stream, socket);
 			} else if (msg.type === "console.open") {

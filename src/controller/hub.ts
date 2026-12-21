@@ -57,7 +57,7 @@ function browserSink(stream: string, browser: Socket, send: (ws: Socket, message
 	return {
 		owner: browser,
 		data: (data) => send(browser, { type: "logs", stream, data }),
-		end: (error) => send(browser, { type: "logs.end", stream, error }),
+		end: (error, result) => send(browser, result === undefined ? { type: "logs.end", stream, error } : { type: "logs.end", stream, error, result }),
 	};
 }
 
@@ -333,6 +333,19 @@ export class Hub {
 		this.streams.set(stream, { hostId, sink: browserSink(stream, browser, (ws, m) => this.send(ws, m)) });
 		try {
 			await this.request(hostId, "logs.open", { stream, id: container, tail });
+		} catch (err) {
+			this.streams.delete(stream);
+			throw err;
+		}
+		return stream;
+	}
+
+	/** Reads a container's log lines from a time window for one browser. The end message carries how the read ended. */
+	async openLogWindow(hostId: number, container: string, window: { since: number; until: number; limit: number }, browser: Socket): Promise<string> {
+		const stream = randomToken(12);
+		this.streams.set(stream, { hostId, sink: browserSink(stream, browser, (ws, m) => this.send(ws, m)) });
+		try {
+			await this.request(hostId, "logs.window", { stream, id: container, ...window });
 		} catch (err) {
 			this.streams.delete(stream);
 			throw err;

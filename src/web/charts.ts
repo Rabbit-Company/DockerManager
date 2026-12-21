@@ -39,6 +39,17 @@ export interface LiveSample {
 	containers: Record<string, Record<string, number | null>>;
 }
 
+/** Sent from a charts panel when its zoomed window settles, or with a null window when the zoom is reset. */
+export const CHART_WINDOW_EVENT = "chart-window";
+
+export interface ChartWindowDetail {
+	host: number;
+	/** The container name, or empty for the host. */
+	target: string;
+	/** In seconds. */
+	window: TimeWindow | null;
+}
+
 const LIVE_RANGE = "1h";
 const LIVE_SPAN = 3600;
 const VALUES = ["cpu", "mem", "memLimit", "netRx", "netTx", "blkRead", "blkWrite"] as const;
@@ -82,11 +93,14 @@ class ChartsPanel {
 	private detailing = 0;
 	private detailTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly resetButton: HTMLButtonElement | null;
+	/** The window the page address asked for, applied once the range has loaded. */
+	private initial: TimeWindow | null;
 
 	constructor(private readonly root: HTMLElement) {
 		this.host = Number(root.dataset.host);
 		this.target = root.dataset.target ?? "";
 		this.range = root.dataset.range ?? LIVE_RANGE;
+		this.initial = initialWindow(root);
 		this.resetButton = root.querySelector<HTMLButtonElement>("[data-chart-reset]");
 		const events = { window: (source: LineChart, window: TimeWindow | null, done: boolean) => this.moved(source, window, done) };
 		for (const figure of root.querySelectorAll<HTMLElement>("[data-chart]")) {
@@ -132,6 +146,7 @@ class ChartsPanel {
 			else a.removeAttribute("aria-current");
 		}
 		history.replaceState(null, "", href);
+		if (this.window) this.announce(null);
 		this.forget();
 		void this.load();
 	}
@@ -154,6 +169,12 @@ class ChartsPanel {
 			if (ticket !== this.loading) return;
 			this.base = data;
 			this.draw();
+			const initial = this.initial;
+			this.initial = null;
+			if (initial) {
+				const window = { min: Math.max(initial.min, data.from), max: Math.min(initial.max, data.to) };
+				if (window.max > window.min) this.moved(null, window, true);
+			}
 		} catch {
 			if (ticket !== this.loading) return;
 			for (const chart of this.charts.values()) chart.message("The history could not be loaded. Reload the page to try again.");
@@ -171,8 +192,12 @@ class ChartsPanel {
 		this.resetButton?.toggleAttribute("hidden", true);
 	}
 
-	/** One chart was zoomed or panned: the others follow, and once it rests the finer data for the window is fetched. */
+	/**
+	 * One chart was zoomed or panned: the others follow, and once it rests the finer data for the window is fetched.
+	 * A window that settles, or a reset, is announced as a chart-window event, so the logs can show the same span.
+	 */
 	private moved(source: LineChart | null, window: TimeWindow | null, done: boolean): void {
+		if (done) this.announce(window);
 		if (window === null) {
 			this.forget();
 			for (const chart of this.charts.values()) chart.setWindow(null);
@@ -186,6 +211,22 @@ class ChartsPanel {
 		clearTimeout(this.detailTimer);
 		this.detailTimer = setTimeout(() => void this.loadDetail(window), DETAIL_DELAY);
 		this.table();
+	}
+
+	/** Tells the logs about the window and puts it in the page address, so the zoomed view can be shared or reloaded. */
+	private announce(window: TimeWindow | null): void {
+		const detail: ChartWindowDetail = { host: this.host, target: this.target, window };
+		this.root.dispatchEvent(new CustomEvent<ChartWindowDetail>(CHART_WINDOW_EVENT, { bubbles: true, detail }));
+		const url = new URL(location.href);
+		if (window) {
+			url.searchParams.set("range", this.range);
+			url.searchParams.set("from", String(Math.floor(window.min)));
+			url.searchParams.set("to", String(Math.ceil(window.max)));
+		} else {
+			url.searchParams.delete("from");
+			url.searchParams.delete("to");
+		}
+		if (url.href !== location.href) history.replaceState(history.state, "", url);
 	}
 
 	private async loadDetail(window: TimeWindow): Promise<void> {
@@ -345,6 +386,13 @@ class ChartsPanel {
 		const wrap = details.querySelector(".table-wrap")!;
 		wrap.replaceChildren(body.rows.length > 0 ? table : message(this.window ? "No data in the zoomed window." : "No data for this range yet."));
 	}
+}
+
+/** The window a page opens on, from the data-window-from and data-window-to the server put on the panel. */
+export function initialWindow(root: HTMLElement): TimeWindow | null {
+	const min = Number(root.dataset.windowFrom);
+	const max = Number(root.dataset.windowTo);
+	return root.dataset.windowFrom && root.dataset.windowTo && Number.isFinite(min) && Number.isFinite(max) && max > min ? { min, max } : null;
 }
 
 function message(text: string): HTMLElement {
