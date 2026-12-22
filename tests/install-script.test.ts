@@ -168,6 +168,32 @@ test("an install from before the rename moves to the RabbitHop names and keeps i
 	expect(existsSync(join(root, "usr/local/bin/rabbithop-controller"))).toBe(true);
 });
 
+test("an install from before the rename keeps the stacks and enrollment of an agent on the same host", async () => {
+	const root = join(work, "root-old-agent");
+	mkdirSync(join(root, "etc/dockermanager"), { recursive: true });
+	writeFileSync(join(root, "etc/dockermanager/controller.env"), "DOMAIN=http://10.0.0.1:3000\n");
+	writeFileSync(join(root, "etc/dockermanager/agent.json"), "{}\n");
+	mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+	writeFileSync(join(root, "etc/systemd/system/dockermanager-controller.service"), "[Unit]\n");
+	mkdirSync(join(root, "opt/dockermanager/stacks/web/data"), { recursive: true });
+	writeFileSync(join(root, "opt/dockermanager/agent-linux-x64"), "old\n");
+	writeFileSync(join(root, "opt/dockermanager/agent-linux-arm64"), "old\n");
+	writeFileSync(join(root, "opt/dockermanager/stacks/web/compose.yaml"), "services: {}\n");
+	writeFileSync(join(root, "opt/dockermanager/stacks/web/data/file"), "kept\n");
+
+	const r = await run(root);
+	expect(r.err).toBe("");
+	expect(r.code).toBe(0);
+	expect(readFileSync(join(root, "opt/dockermanager/stacks/web/compose.yaml"), "utf8")).toBe("services: {}\n");
+	expect(readFileSync(join(root, "opt/dockermanager/stacks/web/data/file"), "utf8")).toBe("kept\n");
+	expect(existsSync(join(root, "opt/dockermanager/agent-linux-x64"))).toBe(false);
+	expect(existsSync(join(root, "opt/dockermanager/agent-linux-arm64"))).toBe(false);
+	expect(existsSync(join(root, "opt/rabbithop/agent-linux-x64"))).toBe(true);
+	expect(readFileSync(join(root, "etc/dockermanager/agent.json"), "utf8")).toBe("{}\n");
+	expect(readFileSync(join(root, "etc/rabbithop/controller.env"), "utf8")).toBe("DOMAIN=http://10.0.0.1:3000\n");
+	expect(existsSync(join(root, "etc/dockermanager/controller.env"))).toBe(false);
+});
+
 function lstatExists(path: string): boolean {
 	try {
 		lstatSync(path);

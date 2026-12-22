@@ -1,6 +1,6 @@
 {
 	"name": "rabbithop",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"packageManager": "bun@1.5.0",
 	"description": "Manage Docker and Podman hosts from one web interface: monitoring, compose stacks, image updates, encrypted backups, transfers, alerts and firewall",
 	"type": "module",

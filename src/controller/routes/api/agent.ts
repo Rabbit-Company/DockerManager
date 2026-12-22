@@ -116,12 +116,23 @@ OLD_UNIT="$ROOT/etc/systemd/system/dockermanager-agent.service"
 if [ -f "$OLD_UNIT" ]; then
 	echo "Moving the DockerManager agent to RabbitHop"
 	systemctl disable --now dockermanager-agent >/dev/null 2>&1 || true
-	if [ -d "$ROOT/etc/dockermanager" ] && [ ! -e "$ROOT/etc/rabbithop" ]; then mv "$ROOT/etc/dockermanager" "$ROOT/etc/rabbithop"; fi
 	[ -f "$ROOT/usr/local/bin/dockermanager-agent" ] && [ ! -f "$BIN" ] && cp -p "$ROOT/usr/local/bin/dockermanager-agent" "$BIN"
 	rm -f "$OLD_UNIT" "$ROOT/usr/local/bin/dockermanager-agent"
 	write_unit
 	systemctl daemon-reload
 	systemctl enable rabbithop-agent >/dev/null
+fi
+# The agent's files move one by one: a controller on the same host has its own settings in these folders and may have made the new one first.
+# This also runs without the old unit, to repair a host where an earlier run left the files behind.
+OLD_CONF="$ROOT/etc/dockermanager"
+NEW_CONF="$ROOT/etc/rabbithop"
+if [ -f "$OLD_CONF/agent.json" ] && [ ! -f "$NEW_CONF/agent.json" ]; then
+	echo "Moving the agent's enrollment to /etc/rabbithop"
+	if [ ! -d "$NEW_CONF" ]; then mkdir -p "$NEW_CONF"; chmod 700 "$NEW_CONF"; fi
+	for file in "$OLD_CONF"/*.json; do
+		if [ -f "$file" ] && [ ! -e "$NEW_CONF/$(basename "$file")" ]; then mv "$file" "$NEW_CONF/"; fi
+	done
+	rmdir "$OLD_CONF" 2>/dev/null || true
 fi
 if [ "$UPDATE" = yes ]; then
 	[ -f "$UNIT" ] && [ -f "$BIN" ] || { echo "The agent is not installed here. Use the join command from the controller instead." >&2; exit 1; }

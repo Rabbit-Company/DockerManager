@@ -90,6 +90,51 @@ describe("the agent install script", () => {
 		expect(log).toContain("enable rabbithop-agent");
 	});
 
+	test("--update on the controller's host moves the enrollment into the folder the controller made first", async () => {
+		const root = join(work, "with-controller");
+		for (const dir of ["usr/local/bin", "etc/systemd/system", "etc/dockermanager", "etc/rabbithop"]) mkdirSync(join(root, dir), { recursive: true });
+		writeFileSync(join(root, "usr/local/bin/dockermanager-agent"), agentBinary("0.11.0"), { mode: 0o755 });
+		writeFileSync(join(root, "etc/systemd/system/dockermanager-agent.service"), "[Unit]\n");
+		writeFileSync(join(root, "etc/dockermanager/agent.json"), "{}\n");
+		writeFileSync(join(root, "etc/dockermanager/firewall.json"), "[]\n");
+		writeFileSync(join(root, "etc/rabbithop/controller.env"), "DOMAIN=http://10.0.0.1:3000\n");
+		const r = await run(root, ["--update"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("updated from 0.11.0 to 9.9.9");
+		expect(readFileSync(join(root, "etc/rabbithop/agent.json"), "utf8")).toBe("{}\n");
+		expect(readFileSync(join(root, "etc/rabbithop/firewall.json"), "utf8")).toBe("[]\n");
+		expect(readFileSync(join(root, "etc/rabbithop/controller.env"), "utf8")).toBe("DOMAIN=http://10.0.0.1:3000\n");
+		expect(existsSync(join(root, "etc/dockermanager"))).toBe(false);
+	});
+
+	test("--update run again repairs an agent whose enrollment an earlier run left behind", async () => {
+		const root = join(work, "half-moved");
+		for (const dir of ["usr/local/bin", "etc/systemd/system", "etc/dockermanager", "etc/rabbithop"]) mkdirSync(join(root, dir), { recursive: true });
+		writeFileSync(join(root, "usr/local/bin/rabbithop-agent"), agentBinary("1.0.0"), { mode: 0o755 });
+		writeFileSync(join(root, "etc/systemd/system/rabbithop-agent.service"), "[Unit]\n");
+		writeFileSync(join(root, "etc/dockermanager/agent.json"), "{}\n");
+		writeFileSync(join(root, "etc/rabbithop/controller.env"), "DOMAIN=http://10.0.0.1:3000\n");
+		const r = await run(root, ["--update"]);
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("Moving the agent's enrollment");
+		expect(readFileSync(join(root, "etc/rabbithop/agent.json"), "utf8")).toBe("{}\n");
+		expect(existsSync(join(root, "etc/dockermanager"))).toBe(false);
+	});
+
+	test("--update leaves the settings of a DockerManager controller on the same host where they are", async () => {
+		const root = join(work, "old-controller");
+		for (const dir of ["usr/local/bin", "etc/systemd/system", "etc/dockermanager"]) mkdirSync(join(root, dir), { recursive: true });
+		writeFileSync(join(root, "usr/local/bin/dockermanager-agent"), agentBinary("0.11.0"), { mode: 0o755 });
+		writeFileSync(join(root, "etc/systemd/system/dockermanager-agent.service"), "[Unit]\n");
+		writeFileSync(join(root, "etc/dockermanager/agent.json"), "{}\n");
+		writeFileSync(join(root, "etc/dockermanager/controller.env"), "DOMAIN=http://10.0.0.1:3000\n");
+		const r = await run(root, ["--update"]);
+		expect(r.code).toBe(0);
+		expect(readFileSync(join(root, "etc/rabbithop/agent.json"), "utf8")).toBe("{}\n");
+		expect(readFileSync(join(root, "etc/dockermanager/controller.env"), "utf8")).toBe("DOMAIN=http://10.0.0.1:3000\n");
+		expect(existsSync(join(root, "etc/rabbithop/controller.env"))).toBe(false);
+	});
+
 	test("--update refuses a host where the agent was never installed", async () => {
 		const r = await run(join(work, "empty"), ["--update"]);
 		expect(r.code).toBe(1);

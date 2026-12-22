@@ -81,7 +81,9 @@ if [ -f "$OLD_UNIT" ] || [ -f "$ROOT/etc/dockermanager/controller.env" ]; then
 	done
 	[ -L "$ROOT/var/lib/dockermanager" ] && rm -f "$ROOT/var/lib/dockermanager"
 	rm -f "$OLD_UNIT" "$ROOT/usr/local/bin/dockermanager-controller"
-	rm -rf "$ROOT/opt/dockermanager"
+	# An agent on the same host keeps its stacks in /opt/dockermanager/stacks, so only the agent downloads the old controller put there go.
+	rm -f "$ROOT/opt/dockermanager/agent-linux-x64" "$ROOT/opt/dockermanager/agent-linux-arm64"
+	rmdir "$ROOT/opt/dockermanager" 2>/dev/null || true
 fi
 
 UPDATE=no
