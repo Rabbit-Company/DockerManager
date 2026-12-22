@@ -11,7 +11,8 @@ export type ChartKind = "percent" | "bytes" | "rate" | "bitrate";
 
 export interface ChartSeries {
 	label: string;
-	slot: 1 | 2;
+	/** The categorical color, 1 to 6, kept by the series however many others are shown. */
+	slot: number;
 	values: (number | null)[];
 }
 
@@ -107,7 +108,7 @@ export function lastValue(values: (number | null)[]): number | null {
 }
 
 interface Palette {
-	series: [string, string];
+	series: string[];
 	grid: string;
 	axis: string;
 	muted: string;
@@ -120,7 +121,14 @@ function palette(): Palette {
 	const css = getComputedStyle(document.documentElement);
 	const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
 	return {
-		series: [v("--series-1", "#257de0"), v("--series-2", "#f47230")],
+		series: [
+			v("--series-1", "#257de0"),
+			v("--series-2", "#f47230"),
+			v("--series-3", "#00b894"),
+			v("--series-4", "#f2a600"),
+			v("--series-5", "#ee7fac"),
+			v("--series-6", "#008a17"),
+		],
 		grid: v("--grid", "#e7ebf0"),
 		axis: v("--axis", "#c2c8d0"),
 		muted: v("--muted", "#5d6b7c"),
@@ -329,7 +337,7 @@ export class LineChart {
 					},
 					zoom: {
 						mode: "x" as const,
-						drag: { enabled: true, threshold: 6, backgroundColor: alpha(c.series[0], 0.12), borderColor: c.series[0], borderWidth: 1 },
+						drag: { enabled: true, threshold: 6, backgroundColor: alpha(c.series[0]!, 0.12), borderColor: c.series[0]!, borderWidth: 1 },
 						wheel: { enabled: true, speed: 0.15 },
 						pinch: { enabled: true },
 						onZoomStart: ({ event }: { event: Event }) =>

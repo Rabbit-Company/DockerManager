@@ -5,6 +5,7 @@ export type RuleId =
 	| "host_cpu"
 	| "host_memory"
 	| "disk_full"
+	| "disk_filling"
 	| "raid_degraded"
 	| "nvme_health"
 	| "nvme_wear"
@@ -27,8 +28,10 @@ export interface RuleDefinition {
 	label: string;
 	help: string;
 	severity: Severity;
-	/** Percent, when the rule has one. */
+	/** Percent, or days for a rule whose unit says so, when the rule has one. */
 	threshold: number | null;
+	/** What the threshold counts. Percent unless set. */
+	unit?: "days";
 	/** How long the condition must hold, null for rules that fire on an event. */
 	minutes: number | null;
 	/** Off until turned on, for rules most hosts would trip all the time. */
@@ -40,6 +43,15 @@ export const RULES: RuleDefinition[] = [
 	{ id: "host_cpu", label: "Host CPU high", help: "Share of all cores in use.", severity: "warning", threshold: 90, minutes: 10 },
 	{ id: "host_memory", label: "Host memory high", help: "Memory in use, without the page cache.", severity: "warning", threshold: 90, minutes: 10 },
 	{ id: "disk_full", label: "Filesystem almost full", help: "Space used on any filesystem of a host.", severity: "warning", threshold: 90, minutes: 0 },
+	{
+		id: "disk_filling",
+		label: "Filesystem fills up soon",
+		help: "At the growth of the last week it runs out of space within this many days. Needs a day of history.",
+		severity: "warning",
+		threshold: 7,
+		unit: "days",
+		minutes: 0,
+	},
 	{ id: "raid_degraded", label: "Software RAID degraded", help: "A Linux MD array is missing a member.", severity: "critical", threshold: null, minutes: 0 },
 	{
 		id: "nvme_health",

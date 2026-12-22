@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { MetricsSample } from "../src/shared/protocol.ts";
 import { sql } from "../src/controller/db/index.ts";
 import { createHost } from "../src/controller/db/hosts.ts";
-import { chartView, HOST_TARGET, MetricsStore, readSeries, readWindow, rowsFromSample, WINDOW_POINTS } from "../src/controller/db/metrics.ts";
+import { chartView, FS_TARGET, HOST_TARGET, MetricsStore, readSeries, readWindow, rowsFromSample, WINDOW_POINTS } from "../src/controller/db/metrics.ts";
 
 function sample(t: number, cpu: number, mem = 100): MetricsSample {
 	return {
@@ -23,6 +23,43 @@ describe("metrics store", () => {
 		});
 		expect(rows.map((r) => r.target)).toEqual([HOST_TARGET, "web"]);
 		expect(rows[1]!.cpu).toBeNull();
+	});
+
+	test("filesystems are stored as their own rows, unless their history is off", () => {
+		const withFs: MetricsSample = {
+			...sample(BASE, 1),
+			host: {
+				...sample(BASE, 1).host!,
+				filesystems: [
+					{ mount: "/", fstype: "ext4", size: 1000, used: 400, avail: 500 },
+					{ mount: "/media/usb", fstype: "vfat", size: 100, used: 10, avail: 90 },
+				],
+			},
+		};
+		const rows = rowsFromSample(1, withFs);
+		expect(rows.map((r) => r.target)).toEqual([HOST_TARGET, `${FS_TARGET}/`, `${FS_TARGET}/media/usb`, "web"]);
+		expect(rows[1]).toMatchObject({ mem: 400, mem_max: 400, mem_limit: 900, cpu: null });
+		expect(rowsFromSample(1, withFs, (mount) => mount !== "/media/usb").map((r) => r.target)).toEqual([HOST_TARGET, `${FS_TARGET}/`, "web"]);
+	});
+
+	test("the host series carries each filesystem in the same buckets", async () => {
+		const { host } = await createHost("metrics-fs");
+		const store = new MetricsStore();
+		for (let i = 0; i < 6; i++) {
+			const s = sample(BASE + i * 10, 1);
+			s.host!.filesystems = [{ mount: "/", fstype: "ext4", size: 1000, used: 100 + i * 10, avail: 800 }];
+			store.add(host.id, [s]);
+		}
+		await store.flush();
+		const series = await readSeries(host.id, HOST_TARGET, "1h", BASE + 60);
+		expect(series.filesystems!.map((f) => f.mount)).toEqual(["/"]);
+		const at = series.t.indexOf(BASE + 20);
+		expect(series.filesystems![0]!.used[at]).toBe(120);
+		expect(series.filesystems![0]!.size[at]).toBe(920);
+		expect(series.filesystems![0]!.used).toHaveLength(series.t.length);
+		expect((await readSeries(host.id, "web", "1h", BASE + 60)).filesystems).toBeUndefined();
+		const window = await readWindow(host.id, HOST_TARGET, BASE, BASE + 60, undefined, BASE + 60);
+		expect(window.filesystems![0]!.used.filter((v) => v !== null)).toHaveLength(6);
 	});
 
 	test("writes, ignores duplicates, rolls up and reads a series with gaps", async () => {

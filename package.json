@@ -1,6 +1,6 @@
 {
 	"name": "dockermanager",
-	"version": "0.10.0",
+	"version": "0.11.0",
 	"packageManager": "bun@1.5.0",
 	"description": "Manage Docker and Podman hosts from one web interface: monitoring, compose stacks, image updates, encrypted backups, transfers, alerts and firewall",
 	"type": "module",

@@ -2,6 +2,8 @@ import type { ContainerMetrics, DiskUsage, Filesystem, HostMetrics } from "../..
 import { fieldText, type LiveField, type LiveValues } from "../../../shared/live.ts";
 import { bytes, fraction, meterTone, percent, type NetworkUnit } from "../../../shared/units.ts";
 import { RANGES, type Range } from "../../db/metrics.ts";
+import { keepsHistory } from "../../db/filesystems.ts";
+import { FORECAST_DAYS, forecast, MIN_SPAN_HOURS, trendOf, untilFull, type Trend } from "../../forecasts.ts";
 import { html, type SafeHtml } from "../html.ts";
 
 /** A thin bar drawn as SVG, so its width is an attribute and needs no inline style. */
@@ -54,10 +56,11 @@ const CHARTS = [
 	{ key: "mem", title: "Memory" },
 	{ key: "net", title: "Network" },
 	{ key: "blk", title: "Disk I/O" },
+	{ key: "disk", title: "Disk space" },
 ] as const;
 
 /**
- * Four charts for one host or container. The browser draws them from /hosts/{id}/metrics.json.
+ * Charts for one host or container, the host with its disk space as well. The browser draws them from /hosts/{id}/metrics.json.
  * A container on the host network has no interfaces of its own, so its traffic cannot be told
  * apart from the host's and its network chart says so instead of waiting for samples.
  */
@@ -92,7 +95,7 @@ export function chartsPanel(input: {
 		</div>
 		<p class="charts-hint muted small">Drag across a chart to zoom in, Shift and drag to pan, Ctrl and scroll to zoom, double click to reset.</p>
 		<div class="chart-grid">
-			${CHARTS.map(
+			${CHARTS.filter((c) => c.key !== "disk" || input.target === "").map(
 				(c) =>
 					html`<figure class="chart" data-chart="${c.key}" data-chart-empty="${emptyNote(c.key)}">
 						<figcaption>
@@ -113,7 +116,23 @@ export function chartsPanel(input: {
 	</section>`;
 }
 
-export function filesystemsPanel(filesystems: Filesystem[]): SafeHtml {
+/** How a filesystem's use is heading, with the history it is based on, so a short one reads as a first guess. */
+export function outlookText(trend: Trend | null, live: Filesystem, kept = true): string {
+	if (!kept) return "No history kept, so no estimate";
+	if (!trend || trend.spanHours < MIN_SPAN_HOURS) return "Estimate after an hour of history";
+	const f = forecast(trend, live);
+	const basis =
+		trend.spanHours >= FORECAST_DAYS * 24 - 1
+			? "based on the last 7 days"
+			: trend.spanHours < 48
+				? `based on ${Math.max(1, Math.round(trend.spanHours))} ${Math.round(trend.spanHours) === 1 ? "hour" : "hours"}`
+				: `based on ${Math.round(trend.spanHours / 24)} days`;
+	if (f.daysLeft !== null) return `Full in ${untilFull(f.daysLeft)} at ${bytes(f.perDay)} a day, ${basis}`;
+	if (f.perDay < -f.size * 0.0001) return `Shrinking ${bytes(-f.perDay)} a day, ${basis}`;
+	return `Steady, ${basis}`;
+}
+
+export function filesystemsPanel(filesystems: Filesystem[], hostId?: number): SafeHtml {
 	if (filesystems.length === 0) return html`<p class="muted">No filesystems reported yet.</p>`;
 	return html`<ul class="usage-list">
 		${filesystems.map((f) => {
@@ -126,6 +145,7 @@ export function filesystemsPanel(filesystems: Filesystem[]): SafeHtml {
 					>
 				</div>
 				${meter(share)}
+				${hostId === undefined ? "" : html`<span class="muted small">${outlookText(trendOf(hostId, f.mount), f, keepsHistory(hostId, f.mount))}</span>`}
 			</li>`;
 		})}
 	</ul>`;

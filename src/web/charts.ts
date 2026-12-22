@@ -16,6 +16,15 @@ interface Series {
 	blkRead: (number | null)[];
 	blkWrite: (number | null)[];
 	cpus: number | null;
+	/** Only for the host. */
+	filesystems?: FilesystemSeries[];
+}
+
+export interface FilesystemSeries {
+	mount: string;
+	used: (number | null)[];
+	/** Used plus available. */
+	size: (number | null)[];
 }
 
 /** What the charts draw: the range, with a zoomed window's finer buckets in place of the coarse ones they cover. */
@@ -31,12 +40,14 @@ export interface View {
 	netTx: (number | null)[];
 	blkRead: (number | null)[];
 	blkWrite: (number | null)[];
+	fs: FilesystemSeries[];
 }
 
 export interface LiveSample {
 	host: number;
 	t: number;
 	stats: Record<string, number | null> | null;
+	filesystems?: { mount: string; used: number | null; size: number | null }[];
 	containers: Record<string, Record<string, number | null>>;
 }
 
@@ -54,20 +65,33 @@ export interface ChartWindowDetail {
 const LIVE_RANGE = "1h";
 const LIVE_SPAN = 3600;
 const VALUES = ["cpu", "mem", "memLimit", "netRx", "netTx", "blkRead", "blkWrite"] as const;
+/** Filesystems the disk chart draws a line for, one fixed color each. The table lists every one. */
+export const DISK_LINES = 6;
 /** How long a zoom or pan has to rest before the finer data for it is fetched. */
 const DETAIL_DELAY = 300;
 
-type Bucketed = Pick<Series, "t" | "step" | (typeof VALUES)[number]> & { from?: number; to?: number };
+type Bucketed = Pick<Series, "t" | "step" | (typeof VALUES)[number]> & { from?: number; to?: number; filesystems?: FilesystemSeries[] };
 
 /** Merges the range with the finer buckets of a zoomed window. Range buckets that overlap the window are left out. */
 export function mergeView(base: Bucketed, detail: Bucketed | null): View {
 	const from = base.from ?? base.t[0] ?? 0;
 	const to = base.to ?? (base.t[base.t.length - 1] ?? 0) + base.step;
-	const view: View = { t: [], w: [], from, to, cpu: [], mem: [], memLimit: [], netRx: [], netTx: [], blkRead: [], blkWrite: [] };
+	const mounts = [...new Set([...(base.filesystems ?? []), ...(detail?.filesystems ?? [])].map((f) => f.mount))].sort((a, b) => a.localeCompare(b));
+	const fs = mounts.map((mount) => ({ mount, used: [] as (number | null)[], size: [] as (number | null)[] }));
+	const view: View = { t: [], w: [], from, to, cpu: [], mem: [], memLimit: [], netRx: [], netTx: [], blkRead: [], blkWrite: [], fs };
+	const lookup = (source: Bucketed) => new Map((source.filesystems ?? []).map((f) => [f.mount, f]));
+	const baseFs = lookup(base);
+	const detailFs = detail ? lookup(detail) : baseFs;
 	const push = (source: Bucketed, i: number) => {
 		view.t.push(source.t[i]!);
 		view.w.push(source.step);
 		for (const key of VALUES) view[key].push(source[key][i] ?? null);
+		const found = source === base ? baseFs : detailFs;
+		for (const f of fs) {
+			const from = found.get(f.mount);
+			f.used.push(from?.used[i] ?? null);
+			f.size.push(from?.size[i] ?? null);
+		}
 	};
 	const start = detail?.t[0];
 	const end = detail ? (detail.t[detail.t.length - 1] ?? 0) + detail.step : 0;
@@ -280,6 +304,18 @@ class ChartsPanel {
 					{ label: "Sent", slot: 2, values: v.netTx },
 				],
 			},
+			disk: {
+				...shared,
+				kind: "percent",
+				max: 100,
+				label: "Disk space used",
+				format: percent,
+				series: v.fs.slice(0, DISK_LINES).map((f, k) => ({
+					label: f.mount,
+					slot: k + 1,
+					values: f.used.map((used, i) => share(used, f.size[i] ?? null)),
+				})),
+			},
 			blk: {
 				...shared,
 				kind: "rate",
@@ -302,7 +338,7 @@ class ChartsPanel {
 			const figure = this.root.querySelector<HTMLElement>(`[data-chart="${key}"]`)!;
 			const note = figure.querySelector<HTMLElement>("[data-chart-note]")!;
 			const empty = spec.series.every((s) => s.values.every((v) => v === null));
-			note.textContent = empty ? "" : noteFor(key, spec, lastValue(this.view.memLimit));
+			note.textContent = empty ? "" : noteFor(key, spec, lastValue(this.view.memLimit), this.view.fs.length);
 			legend(figure, spec);
 			if (empty) {
 				chart.message(
@@ -335,16 +371,34 @@ class ChartsPanel {
 			blkRead: v.blkRead ?? null,
 			blkWrite: v.blkWrite ?? null,
 		};
+		/** Only filesystems already in the history get the new value. One whose history was turned off is not drawn. */
+		const live = new Map((this.target === "" ? (sample.filesystems ?? []) : []).map((f) => [f.mount, f]));
+		const fs = d.filesystems ?? [];
 		if (bucket === last) {
 			for (const k of VALUES) d[k][d[k].length - 1] = row[k];
+			for (const f of fs) {
+				const now = live.get(f.mount);
+				if (!now) continue;
+				f.used[f.used.length - 1] = now.used;
+				f.size[f.size.length - 1] = now.size;
+			}
 		} else {
 			for (let b = last + d.step; b <= bucket; b += d.step) {
 				d.t.push(b);
 				for (const k of VALUES) d[k].push(b === bucket ? row[k] : null);
+				for (const f of fs) {
+					const now = b === bucket ? live.get(f.mount) : undefined;
+					f.used.push(now?.used ?? null);
+					f.size.push(now?.size ?? null);
+				}
 			}
 			while (d.t.length > 0 && d.t[0]! < bucket - LIVE_SPAN + d.step) {
 				d.t.shift();
 				for (const k of VALUES) d[k].shift();
+				for (const f of fs) {
+					f.used.shift();
+					f.size.shift();
+				}
 			}
 		}
 		d.from = d.t[0] ?? d.from;
@@ -363,7 +417,8 @@ class ChartsPanel {
 		const table = document.createElement("table");
 		table.className = "table";
 		const head = table.createTHead().insertRow();
-		for (const title of ["Time", "CPU", "Memory", "Received", "Sent", "Read", "Written"]) {
+		const disks = d.fs.map((f) => `Disk ${f.mount}`);
+		for (const title of ["Time", "CPU", "Memory", "Received", "Sent", "Read", "Written", ...disks]) {
 			const th = document.createElement("th");
 			th.textContent = title;
 			if (title !== "Time") th.className = "right";
@@ -374,7 +429,8 @@ class ChartsPanel {
 			const t = d.t[i]!;
 			if (this.window && (t + d.w[i]! <= this.window.min || t >= this.window.max)) continue;
 			const cells = [cpuShare(d.cpu[i], cpus), d.mem[i], d.netRx[i], d.netTx[i], d.blkRead[i], d.blkWrite[i]];
-			if (cells.every((c) => c === null || c === undefined)) continue;
+			const used = d.fs.map((f) => share(f.used[i] ?? null, f.size[i] ?? null));
+			if ([...cells, ...used].every((c) => c === null || c === undefined)) continue;
 			const row = body.insertRow();
 			const time = row.insertCell();
 			time.textContent = formatTime(t, d.w[i]);
@@ -386,6 +442,7 @@ class ChartsPanel {
 				networkRate(cells[3], network),
 				rate(cells[4]),
 				rate(cells[5]),
+				...used.map((u) => percent(u)),
 			];
 			for (const text of texts) {
 				const cell = row.insertCell();
@@ -412,7 +469,18 @@ function message(text: string): HTMLElement {
 	return p;
 }
 
-function noteFor(key: string, spec: ChartData, memLimit: number | null): string {
+/** The share of a filesystem in use, as a percentage. */
+function share(used: number | null, size: number | null): number | null {
+	return used === null || size === null || size <= 0 ? null : (used / size) * 100;
+}
+
+function noteFor(key: string, spec: ChartData, memLimit: number | null, filesystems: number): string {
+	if (key === "disk") {
+		const more = filesystems - spec.series.length;
+		const only = spec.series.length === 1 ? `${spec.series[0]!.label} now ${percent(lastValue(spec.series[0]!.values))}` : "";
+		const rest = more > 0 ? `${more} more in the table` : "";
+		return [only, rest].filter(Boolean).join(", ");
+	}
 	if (key === "cpu") {
 		const values = spec.series[0]!.values.filter((v): v is number => v !== null);
 		return `now ${percent(lastValue(spec.series[0]!.values))}, peak ${percent(Math.max(...values))}`;

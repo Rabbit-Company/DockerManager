@@ -1,4 +1,6 @@
-import { cpuShare, percent } from "../../shared/units.ts";
+import { bytes, cpuShare, percent } from "../../shared/units.ts";
+import { ALERT_SPAN_HOURS, forecast, trendOf, untilFull, type Trend } from "../forecasts.ts";
+import { raisesAlerts } from "../db/filesystems.ts";
 import { enabledChannels, firingAlerts, openAlert, recordDelivery, recordEvent, resolveAlert, ruleSettings, type Alert } from "../db/alerts.ts";
 import { listHosts, type Host } from "../db/hosts.ts";
 import { listAllStacks } from "../db/stacks.ts";
@@ -44,6 +46,10 @@ export function conditions(input: {
 	now: number;
 	startedAt: number;
 	link: (path: string) => string;
+	/** False for a filesystem whose alerts were turned off on its host's Settings tab. */
+	filesystemAlerts?: (hostId: number, mount: string) => boolean;
+	/** The growth trend of a filesystem, worked out in the background. */
+	trend?: (hostId: number, mount: string) => Trend | null;
 }): Condition[] {
 	const out: Condition[] = [];
 	const on = (rule: RuleId) => (input.settings.get(rule) ?? defaultSetting(rule)).enabled;
@@ -166,8 +172,21 @@ export function conditions(input: {
 					detail: null,
 					link: input.link(`/hosts/${host.id}?tab=metrics`),
 				});
-			if (on("disk_full")) {
+			if (on("disk_full") || on("disk_filling")) {
 				for (const fs of h.filesystems) {
+					if (input.filesystemAlerts && !input.filesystemAlerts(host.id, fs.mount)) continue;
+					const trend = on("disk_filling") ? input.trend?.(host.id, fs.mount) : null;
+					const outlook = trend && trend.spanHours >= ALERT_SPAN_HOURS ? forecast(trend, fs) : null;
+					if (outlook?.daysLeft != null && outlook.daysLeft <= threshold("disk_filling"))
+						out.push({
+							rule: "disk_filling",
+							target: `fs:${host.id}:${fs.mount}`,
+							hostId: host.id,
+							title: `${host.name}: ${fs.mount} fills up in ${untilFull(outlook.daysLeft)}`,
+							detail: `Growing ${bytes(outlook.perDay)} a day, ${bytes(fs.avail)} free.`,
+							link: input.link(`/hosts/${host.id}?tab=metrics&range=7d`),
+						});
+					if (!on("disk_full")) continue;
 					const used = fs.used + fs.avail > 0 ? (fs.used / (fs.used + fs.avail)) * 100 : 0;
 					if (used >= threshold("disk_full"))
 						out.push({
@@ -250,6 +269,8 @@ export class Alerting {
 				now,
 				startedAt: this.startedAt,
 				link: (p) => this.link(p),
+				filesystemAlerts: raisesAlerts,
+				trend: trendOf,
 			});
 			const seen = new Set<string>();
 			const active = new Map<string, Condition>();

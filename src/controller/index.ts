@@ -7,7 +7,7 @@ import { APP_NAME, VERSION } from "../shared/version.ts";
 import { NO_STORE, sameOrigin } from "./auth.ts";
 import { STYLE_NONCE_HEADER } from "./security.ts";
 import { config } from "./config.ts";
-import { saveFacts, touchHost } from "./db/hosts.ts";
+import { listHosts, saveFacts, touchHost } from "./db/hosts.ts";
 import { connect, disconnect } from "./db/index.ts";
 import { migrate } from "./db/migrate.ts";
 import { MetricsStore } from "./db/metrics.ts";
@@ -44,6 +44,8 @@ import type { AppMiddleware, AppState } from "./types.ts";
 import { ScheduledRuns } from "./schedules.ts";
 import { ReleaseCheck } from "./release.ts";
 import { displayScope } from "./display.ts";
+import { loadFilesystemSettings } from "./db/filesystems.ts";
+import { REFRESH_MS, refreshTrends } from "./forecasts.ts";
 import { settingsRoutes } from "./routes/web/settings.ts";
 
 const csp = (styleNonce: string | null) =>
@@ -206,6 +208,7 @@ export function createApp(
 if (import.meta.main) {
 	await connect();
 	await migrate();
+	await loadFilesystemSettings();
 	const interrupted = (await interruptRunningDeploys()) + (await interruptRunningBackups());
 	if (interrupted > 0) logger.warn(`Marked ${interrupted} job(s) as interrupted, the controller stopped while they ran`);
 	let server: { publish(topic: string, data: string): unknown } | null = null;
@@ -234,7 +237,14 @@ if (import.meta.main) {
 		if (config.updates.controllerCheck) void releases.check().catch(failed("Release check"));
 	};
 	checkRelease();
+	/** Fits disk growth in the background, so pages and the alert check only read the result. */
+	const refreshForecasts = () =>
+		void listHosts()
+			.then((hosts) => refreshTrends(hosts.filter((h) => h.enrolled).map((h) => h.id)))
+			.catch(failed("Disk forecasts"));
+	refreshForecasts();
 	const timers = [
+		setInterval(refreshForecasts, REFRESH_MS),
 		setInterval(checkRelease, Math.max(1, config.updates.checkHours) * 3_600_000),
 		setInterval(() => void deleteExpiredSessions().catch(failed("Session cleanup")), 3_600_000),
 		setInterval(() => void store.flush().catch(failed("Writing metrics")), 2000),

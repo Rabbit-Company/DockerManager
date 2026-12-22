@@ -13,6 +13,7 @@ import type { SystemUpdates } from "../../system.ts";
 import { systemBody } from "./system.ts";
 import { firewallBody } from "./firewall.ts";
 import { stacksTab } from "../../ssr/pages/stacks.ts";
+import { filesystemSetting, forgetHostFilesystems, keepsHistory, saveFilesystemSettings } from "../../db/filesystems.ts";
 import { createHost, deleteHost, getHost, listHosts, renameHost, renewJoinToken, type Host } from "../../db/hosts.ts";
 import { AgentOffline, type Hub } from "../../hub.ts";
 import { badRequest, notFound } from "../../lib/errors.ts";
@@ -214,6 +215,36 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 		);
 	});
 
+	app.post("/hosts/:id/filesystems", async (ctx) => {
+		const auth = await requireAuth(ctx);
+		if (auth instanceof Response) return auth;
+		const form = await formData(ctx);
+		checkCsrf(auth, form);
+		const host = await loadHost(ctx);
+		const values = (name: string) => form.getAll(name).filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 250);
+		const mounts = [...new Set(values("mount"))].slice(0, 200);
+		const history = new Set(values("history"));
+		const alerts = new Set(values("alerts"));
+		const settings = mounts.map((mount) => ({ mount, history: history.has(mount), alerts: alerts.has(mount) }));
+		const changed = settings.filter((s) => {
+			const before = filesystemSetting(host.id, s.mount);
+			return before.history !== s.history || before.alerts !== s.alerts;
+		});
+		if (changed.length > 0) {
+			await saveFilesystemSettings(host.id, changed);
+			const describe = (s: (typeof changed)[number]) => `${s.mount} history ${s.history ? "on" : "off"}, alerts ${s.alerts ? "on" : "off"}`;
+			await audit({
+				userId: auth.user.id,
+				hostId: host.id,
+				action: "host.filesystems",
+				target: changed.map(describe).join("; ").slice(0, 500),
+				ip: clientIp(ctx),
+			});
+		}
+		flash(auth, { kind: "ok", text: changed.length > 0 ? "Filesystems saved." : "Nothing changed." });
+		return redirect(`/hosts/${host.id}?tab=settings`);
+	});
+
 	app.post("/hosts/:id/rename", async (ctx) => {
 		const auth = await requireAuth(ctx);
 		if (auth instanceof Response) return auth;
@@ -292,6 +323,7 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 		const host = await loadHost(ctx);
 		await audit({ userId: auth.user.id, hostId: host.id, action: "host.remove", target: host.name, ip: clientIp(ctx) });
 		await deleteHost(host.id);
+		forgetHostFilesystems(host.id);
 		hub.disconnect(host.id);
 		flash(auth, { kind: "ok", text: `Removed ${host.name}.` });
 		return redirect("/");
@@ -480,6 +512,7 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 			series = await readSeries(host.id, target, range);
 		}
 		const cpus = (hub.facts(host.id) ?? host.facts)?.cpus ?? null;
+		if (series.filesystems) series.filesystems = series.filesystems.filter((f) => keepsHistory(host.id, f.mount));
 		return Response.json({ ...series, cpus }, { headers: { "Cache-Control": NO_STORE } });
 	});
 

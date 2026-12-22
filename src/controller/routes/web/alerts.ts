@@ -63,7 +63,7 @@ export function alertRoutes(app: Web<AppState>, hub: Hub, alerting: Alerting): v
 				.filter((id) => channelIds.has(id));
 			const setting: RuleSetting = {
 				enabled: field(form, `enabled:${r.id}`) === "1",
-				threshold: r.threshold === null ? null : number("threshold", 1, 100, r.threshold),
+				threshold: r.threshold === null ? null : number("threshold", 1, r.unit === "days" ? 90 : 100, r.threshold),
 				minutes: r.minutes === null ? null : number("minutes", 0, 1440, r.minutes),
 				channels: picked.length === channelIds.size ? null : picked,
 			};

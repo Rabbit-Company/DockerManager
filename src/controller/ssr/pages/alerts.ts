@@ -105,7 +105,7 @@ export function alertsPage(input: { firing: Alert[]; recent: Alert[]; channels: 
 						<thead>
 							<tr>
 								<th>Rule</th>
-								<th>Above</th>
+								<th>Threshold</th>
 								<th>For</th>
 								<th>Send to</th>
 							</tr>
@@ -130,10 +130,10 @@ export function alertsPage(input: { firing: Alert[]; recent: Alert[]; channels: 
 															name="threshold:${r.id}"
 															type="number"
 															min="1"
-															max="100"
+															max="${r.unit === "days" ? 90 : 100}"
 															value="${s.threshold ?? r.threshold}"
 															aria-label="${r.label} threshold"
-														/><span class="muted">%</span></span
+														/><span class="muted">${r.unit === "days" ? "days" : "%"}</span></span
 													>`
 												: ""
 										}

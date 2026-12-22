@@ -7,6 +7,7 @@ import { dot } from "../layout.ts";
 import type { ChartView, Range } from "../../db/metrics.ts";
 import { canSelfUpdate, isOlderVersion, VERSION } from "../../../shared/version.ts";
 import type { NetworkUnit } from "../../../shared/units.ts";
+import { changedFilesystems, filesystemSetting } from "../../db/filesystems.ts";
 import { chartsPanel, containerValues, engineDiskPanel, filesystemsPanel, hostValues, live } from "./metrics.ts";
 
 export interface HostView {
@@ -521,6 +522,73 @@ function agentUpdatePanel(view: HostView, command: string, csrf: string): SafeHt
 	</section>`;
 }
 
+/**
+ * Which filesystems keep history and raise the full disk alert. Lists what the host reports now and any mount
+ * with a changed setting that the host no longer reports, so it can be turned back on.
+ */
+function filesystemsSettings(view: HostView, csrf: string): SafeHtml {
+	const reported = view.latest?.host?.filesystems ?? [];
+	const known = new Set(reported.map((f) => f.mount));
+	const rows = [
+		...reported.map((f) => ({ mount: f.mount, detail: `${f.fstype}, ${bytes(f.used + f.avail)}` })),
+		...changedFilesystems(view.host.id)
+			.filter((s) => !known.has(s.mount))
+			.map((s) => ({ mount: s.mount, detail: "not reported now" })),
+	];
+	return html`<section class="panel narrow stack">
+		<h2>Filesystems</h2>
+		<p class="muted">
+			Every filesystem the host reports keeps disk space history and can raise the "Filesystem almost full" alert. Turn either off for a mount you do not need
+			to watch, such as a removable disk or a share.
+		</p>
+		${
+			rows.length === 0
+				? html`<p class="muted">${view.online ? "The agent has not reported filesystems yet." : "The agent is offline."}</p>`
+				: html`<form method="post" action="/hosts/${view.host.id}/filesystems" class="stack">
+						<input type="hidden" name="_csrf" value="${csrf}" />
+						<div class="table-wrap">
+							<table class="table">
+								<thead>
+									<tr>
+										<th>Mount</th>
+										<th>History</th>
+										<th>Alerts</th>
+									</tr>
+								</thead>
+								<tbody>
+									${rows.map((r) => {
+										const s = filesystemSetting(view.host.id, r.mount);
+										return html`<tr>
+											<td>
+												<input type="hidden" name="mount" value="${r.mount}" />
+												<span class="mono">${r.mount}</span> <span class="muted small">${r.detail}</span>
+											</td>
+											<td>
+												<label class="check"
+													><input type="checkbox" name="history" value="${r.mount}" ${s.history ? "checked" : ""} /><span class="visually-hidden"
+														>Keep history of ${r.mount}</span
+													></label
+												>
+											</td>
+											<td>
+												<label class="check"
+													><input type="checkbox" name="alerts" value="${r.mount}" ${s.alerts ? "checked" : ""} /><span class="visually-hidden"
+														>Alerts for ${r.mount}</span
+													></label
+												>
+											</td>
+										</tr>`;
+									})}
+								</tbody>
+							</table>
+						</div>
+						<p class="muted small">Turning history off stops recording and hides the line. What was recorded stays until it ages out.</p>
+						<div><button class="button" type="submit">Save filesystems</button></div>
+					</form>`
+		}
+	</section>`;
+}
+
 function settingsTab(view: HostView, csrf: string, updateCommand: string): SafeHtml {
 	return html`${agentUpdatePanel(view, updateCommand, csrf)}
 		<section class="panel narrow stack">
@@ -535,6 +603,7 @@ function settingsTab(view: HostView, csrf: string, updateCommand: string): SafeH
 			<p class="muted">Reinstalled the server or lost the agent state file? Create a new join command and run it there.</p>
 			<div><a class="button" href="/hosts/${view.host.id}/join">Join command</a></div>
 		</section>
+		${filesystemsSettings(view, csrf)}
 		<section class="panel narrow stack danger-zone">
 			<h2>Remove host</h2>
 			<p class="muted">The agent is disconnected and can no longer sign in. Containers on the server keep running.</p>
@@ -546,7 +615,7 @@ function storagePanels(view: HostView): SafeHtml {
 	return html`<div class="columns">
 		<section class="panel">
 			<h2>Filesystems</h2>
-			${filesystemsPanel(view.latest?.host?.filesystems ?? [])}
+			${filesystemsPanel(view.latest?.host?.filesystems ?? [], view.host.id)}
 		</section>
 		<section class="panel">
 			<h2>${(view.facts ?? view.host.facts)?.runtime === "podman" ? "Podman" : "Docker"} storage</h2>

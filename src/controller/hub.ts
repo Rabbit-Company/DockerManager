@@ -104,6 +104,7 @@ export function liveMetrics(hostId: number, sample: MetricsSample): Record<strin
 					blkWrite: round(h.blkWrite),
 				}
 			: null,
+		filesystems: (h?.filesystems ?? []).map((f) => ({ mount: f.mount, used: round(f.used), size: round(f.used + f.avail) })),
 		containers,
 	};
 }

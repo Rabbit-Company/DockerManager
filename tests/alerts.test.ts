@@ -112,6 +112,34 @@ describe("conditions", () => {
 		expect(rules(conditions({ ...base, settings: off, online: () => true, hub: { snapshot: () => snap, latest: () => latest } }))).not.toContain(
 			"disk_full fs:1:/",
 		);
+		const quiet = conditions({
+			...base,
+			online: () => true,
+			hub: { snapshot: () => snap, latest: () => latest },
+			filesystemAlerts: (_host, mount) => mount !== "/",
+		});
+		expect(rules(quiet)).not.toContain("disk_full fs:1:/");
+		expect(rules(quiet)).toContain("host_cpu host:1");
+	});
+
+	test("a filesystem that fills within the threshold days alerts once there is a day of history", () => {
+		const G = 1024 ** 3;
+		const snap = { containers: [container("web")] } as Snapshot;
+		const latest = sample({ filesystems: [{ mount: "/data", fstype: "xfs", size: 100 * G, used: 80 * G, avail: 20 * G }] });
+		const hub = { snapshot: () => snap, latest: () => latest };
+		const trend = (spanHours: number, perDay: number) => () => ({ perDay, used: 80 * G, size: 100 * G, spanHours, points: 500 });
+		const filling = (input: Partial<Parameters<typeof conditions>[0]>) =>
+			conditions({ ...base, online: () => true, hub, ...input }).filter((c) => c.rule === "disk_filling");
+		const found = filling({ trend: trend(48, 4 * G) });
+		expect(found.map((c) => c.title)).toEqual(["web-1: /data fills up in about 5 days"]);
+		expect(found[0]!.detail).toBe("Growing 4 GB a day, 20 GB free.");
+		expect(filling({ trend: trend(12, 4 * G) })).toEqual([]);
+		expect(filling({ trend: trend(48, 1 * G) })).toEqual([]);
+		expect(filling({ trend: trend(48, -4 * G) })).toEqual([]);
+		expect(filling({ trend: trend(48, 4 * G), filesystemAlerts: () => false })).toEqual([]);
+		const fullOff = new Map(settings);
+		fullOff.set("disk_full", { ...defaultSetting("disk_full"), enabled: false });
+		expect(filling({ trend: trend(48, 4 * G), settings: fullOff })).toHaveLength(1);
 	});
 
 	test("system update and reboot alerts are off until turned on", () => {

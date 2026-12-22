@@ -31,7 +31,18 @@ export class FakeProc {
 		mkdirSync(join(this.sys, "block", "loop0"), { recursive: true });
 		this.write(
 			"proc/mounts",
-			"/dev/sda1 / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/sda1 /var/lib/docker btrfs rw 0 0\n/dev/sdb1 /mnt/backup\\040disk xfs rw 0 0\ntmpfs /run tmpfs rw 0 0\n",
+			[
+				"/dev/sda1 / ext4 rw 0 0",
+				"proc /proc proc rw 0 0",
+				"/dev/sdb1 /mnt/backup\\040disk xfs rw 0 0",
+				"tmpfs /run tmpfs rw 0 0",
+				"/dev/sdc1 /var/lib/docker ext4 rw 0 0",
+				"/dev/sdd1 /var/lib/docker/volumes/data/_data xfs rw 0 0",
+				"/dev/sde1 /var/lib/containers/storage xfs rw 0 0",
+				"//nas/share /tmp/dm-mount-o8vIzq/share cifs rw 0 0",
+				"nas:/export /tmp/dm-mount-a1b2c3/share nfs4 rw 0 0",
+				"",
+			].join("\n"),
 		);
 	}
 

@@ -13,6 +13,7 @@ import postgresStackMoved from "./migrations/postgres/0010_stack_moved.sql" with
 import postgresMoveKeepSource from "./migrations/postgres/0011_move_keep_source.sql" with { type: "text" };
 import postgresStackSchedules from "./migrations/postgres/0012_stack_schedules.sql" with { type: "text" };
 import postgresUserPreferences from "./migrations/postgres/0013_user_preferences.sql" with { type: "text" };
+import postgresHostFilesystems from "./migrations/postgres/0014_host_filesystems.sql" with { type: "text" };
 import sqliteInit from "./migrations/sqlite/0001_init.sql" with { type: "text" };
 import sqliteMetrics from "./migrations/sqlite/0002_metrics.sql" with { type: "text" };
 import sqliteStacks from "./migrations/sqlite/0003_stacks.sql" with { type: "text" };
@@ -26,6 +27,7 @@ import sqliteStackMoved from "./migrations/sqlite/0010_stack_moved.sql" with { t
 import sqliteMoveKeepSource from "./migrations/sqlite/0011_move_keep_source.sql" with { type: "text" };
 import sqliteStackSchedules from "./migrations/sqlite/0012_stack_schedules.sql" with { type: "text" };
 import sqliteUserPreferences from "./migrations/sqlite/0013_user_preferences.sql" with { type: "text" };
+import sqliteHostFilesystems from "./migrations/sqlite/0014_host_filesystems.sql" with { type: "text" };
 
 export interface Migration {
 	name: string;
@@ -54,6 +56,7 @@ export function migrations(): Migration[] {
 		{ name: "0011_move_keep_source", statements: statements(isPostgres ? postgresMoveKeepSource : sqliteMoveKeepSource) },
 		{ name: "0012_stack_schedules", statements: statements(isPostgres ? postgresStackSchedules : sqliteStackSchedules) },
 		{ name: "0013_user_preferences", statements: statements(isPostgres ? postgresUserPreferences : sqliteUserPreferences) },
+		{ name: "0014_host_filesystems", statements: statements(isPostgres ? postgresHostFilesystems : sqliteHostFilesystems) },
 	];
 }
 

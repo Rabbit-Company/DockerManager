@@ -1,8 +1,15 @@
 import type { MetricsSample } from "../../shared/protocol.ts";
+import { keepsHistory } from "./filesystems.ts";
 import { sql, withWriteLock } from "./index.ts";
 
 /** Host rows use an empty target, container rows the container name, which stays the same when compose recreates it. */
 export const HOST_TARGET = "";
+/**
+ * Filesystem rows use fs: and the mount point, which no container name can start with. They reuse the memory
+ * columns: mem is the space used and mem_limit the usable size, used plus available, so their share matches the
+ * Filesystems list and the full disk alert.
+ */
+export const FS_TARGET = "fs:";
 
 export interface MetricRow {
 	host_id: number;
@@ -31,7 +38,8 @@ export const DEFAULT_RETENTION: Retention = { rawHours: 24, minuteDays: 14, hour
 
 const finite = (value: number | null | undefined): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
 
-export function rowsFromSample(hostId: number, sample: MetricsSample): MetricRow[] {
+/** Leaves out filesystems whose history was turned off for this host. */
+export function rowsFromSample(hostId: number, sample: MetricsSample, keepFilesystem: (mount: string) => boolean = () => true): MetricRow[] {
 	const ts = Math.floor(sample.t);
 	const rows: MetricRow[] = [];
 	if (sample.host) {
@@ -52,6 +60,30 @@ export function rowsFromSample(hostId: number, sample: MetricsSample): MetricRow
 			pids: null,
 			samples: 1,
 		});
+		const mounts = new Set<string>();
+		for (const f of h.filesystems ?? []) {
+			const target = `${FS_TARGET}${f.mount}`;
+			if (typeof f.mount !== "string" || target.length > 255 || mounts.has(f.mount) || !keepFilesystem(f.mount)) continue;
+			mounts.add(f.mount);
+			const used = finite(f.used);
+			const avail = finite(f.avail);
+			rows.push({
+				host_id: hostId,
+				target,
+				ts,
+				cpu: null,
+				cpu_max: null,
+				mem: used,
+				mem_max: used,
+				mem_limit: used !== null && avail !== null ? used + avail : null,
+				net_rx: null,
+				net_tx: null,
+				blk_read: null,
+				blk_write: null,
+				pids: null,
+				samples: 1,
+			});
+		}
 	}
 	const seen = new Set<string>();
 	for (const c of sample.containers) {
@@ -106,7 +138,8 @@ export class MetricsStore {
 	constructor(readonly retention: Retention = DEFAULT_RETENTION) {}
 
 	add(hostId: number, samples: MetricsSample[]): void {
-		for (const sample of samples) this.queue.push(...rowsFromSample(hostId, sample));
+		const keep = (mount: string) => keepsHistory(hostId, mount);
+		for (const sample of samples) this.queue.push(...rowsFromSample(hostId, sample, keep));
 	}
 
 	get pending(): number {
@@ -252,6 +285,15 @@ export interface Series {
 	blkRead: (number | null)[];
 	blkWrite: (number | null)[];
 	pids: (number | null)[];
+	/** Only for the host: one entry per filesystem with history in this span, in the same buckets. */
+	filesystems?: FilesystemSeries[];
+}
+
+export interface FilesystemSeries {
+	mount: string;
+	used: (number | null)[];
+	/** Used plus available. */
+	size: (number | null)[];
 }
 
 const num = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
@@ -294,6 +336,33 @@ export async function readWindow(
 	return query(hostId, target, null, level, step, from, Math.max(to, from + step));
 }
 
+/** Every filesystem of a host that has rows in the span, ordered by mount point, with gaps as null. */
+async function filesystemSeries(hostId: number, level: Table, step: number, from: number, to: number): Promise<FilesystemSeries[]> {
+	const table = level === "raw" ? sql`metrics_raw` : level === "1m" ? sql`metrics_1m` : sql`metrics_1h`;
+	const rows: { target: string; b: number | string; used: unknown; size: unknown }[] = await sql`
+		SELECT target, ts - (ts % ${step}) AS b, AVG(mem) AS used, MAX(mem_limit) AS size
+		FROM ${table}
+		WHERE host_id = ${hostId} AND target LIKE ${`${FS_TARGET}%`} AND ts >= ${from} AND ts < ${to}
+		GROUP BY 1, 2`;
+	const byMount = new Map<string, Map<number, { used: number | null; size: number | null }>>();
+	for (const r of rows) {
+		const mount = r.target.slice(FS_TARGET.length);
+		if (!byMount.has(mount)) byMount.set(mount, new Map());
+		byMount.get(mount)!.set(Number(r.b), { used: num(r.used), size: num(r.size) });
+	}
+	return [...byMount.keys()]
+		.sort((a, b) => a.localeCompare(b))
+		.map((mount) => {
+			const buckets = byMount.get(mount)!;
+			const out: FilesystemSeries = { mount, used: [], size: [] };
+			for (let b = from; b < to; b += step) {
+				out.used.push(buckets.get(b)?.used ?? null);
+				out.size.push(buckets.get(b)?.size ?? null);
+			}
+			return out;
+		});
+}
+
 async function query(hostId: number, target: string, range: Range | null, level: Table, step: number, from: number, to: number): Promise<Series> {
 	const table = level === "raw" ? sql`metrics_raw` : level === "1m" ? sql`metrics_1m` : sql`metrics_1h`;
 	const rows: Record<string, unknown>[] = await sql`
@@ -321,6 +390,7 @@ async function query(hostId: number, target: string, range: Range | null, level:
 		blkWrite: [],
 		pids: [],
 	};
+	if (target === HOST_TARGET) out.filesystems = await filesystemSeries(hostId, level, step, from, to);
 	for (let b = from; b < to; b += step) {
 		const r = byBucket.get(b);
 		out.t.push(b);

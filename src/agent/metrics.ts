@@ -211,7 +211,15 @@ export async function readHostCounters(roots: Roots): Promise<HostCounters | nul
 }
 
 const REAL_FS = new Set(["ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "bcachefs", "jfs", "reiserfs", "nfs", "nfs4", "cifs", "smb3", "fuseblk"]);
-const SKIP_MOUNT = /^\/(proc|sys|dev|run|snap|var\/lib\/(docker|containers))(\/|$)|^\/boot\/efi$/;
+const SKIP_MOUNT = /^\/(proc|sys|dev|run|snap)(\/|$)|^\/boot\/efi$/;
+/**
+ * Mounts inside engine storage, such as volume and layer mounts, are left out. The storage folder itself
+ * is kept, because a separate partition there is the disk most likely to fill on a container host.
+ */
+const ENGINE_STORAGE = /^\/var\/lib\/(docker|containers)\/./;
+const ENGINE_ROOTS = new Set(["/var/lib/containers/storage"]);
+/** Shares the agent mounts for a backup, from mkdtemp(tmpdir()/dm-mount-). They are not part of the host. */
+const BACKUP_MOUNT = /\/dm-mount-[^/]+(\/|$)/;
 
 /** Filesystems people care about: real ones, once per device, at their shortest mount point. */
 export async function readFilesystems(
@@ -225,7 +233,8 @@ export async function readFilesystems(
 		const [device, rawMount, fstype] = line.split(" ");
 		if (!device || !rawMount || !fstype || !REAL_FS.has(fstype)) continue;
 		const mount = rawMount.replace(/\\040/g, " ");
-		if (SKIP_MOUNT.test(mount)) continue;
+		if (SKIP_MOUNT.test(mount) || BACKUP_MOUNT.test(mount)) continue;
+		if (ENGINE_STORAGE.test(mount) && !ENGINE_ROOTS.has(mount)) continue;
 		const known = byDevice.get(device);
 		if (!known || mount.length < known.mount.length) byDevice.set(device, { mount, fstype });
 	}

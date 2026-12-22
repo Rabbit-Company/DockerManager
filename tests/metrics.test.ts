@@ -56,9 +56,9 @@ describe("reading the kernel", () => {
 		});
 	});
 
-	test("filesystems are real, once per device, and skip engine storage", async () => {
+	test("filesystems are real, once per device, keep a separate engine partition and skip backup shares", async () => {
 		const fs = await readFilesystems(roots, async () => ({ blocks: 100, bsize: 4096, bfree: 40, bavail: 30 }));
-		expect(fs.map((f) => f.mount)).toEqual(["/", "/mnt/backup disk"]);
+		expect(fs.map((f) => f.mount)).toEqual(["/", "/mnt/backup disk", "/var/lib/containers/storage", "/var/lib/docker"]);
 		expect(fs[0]).toEqual({ mount: "/", fstype: "ext4", size: 409_600, used: 245_760, avail: 122_880 });
 	});
 

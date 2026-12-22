@@ -28,6 +28,8 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 **Monitoring**
 
 - CPU, memory, load, network, disk I/O and filesystems for every host and container, sampled every 10 seconds
+- Disk space history for every filesystem of a host, with history and alerts switched per filesystem
+- An estimate of when each filesystem fills up, from the growth of the last week
 - History charts from 1 hour to 1 year: drag to zoom in, pan, open any chart full screen, and a zoomed window loads at the finest detail still stored
 - Zooming into a container's chart shows that container's logs from the same window, read on demand from the host, with a filter and a download as a .log file
 - A zoomed view lives in the page address, so it can be shared, bookmarked or reloaded
@@ -68,7 +70,7 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 
 **Alerts**
 
-- Offline hosts, high CPU or memory, full filesystems, degraded RAID, failing drives, unhealthy or crashed containers, failed backups, deploys and scheduled runs, new image versions
+- Offline hosts, high CPU or memory, full filesystems and ones that will fill up within days, degraded RAID, failing drives, unhealthy or crashed containers, failed backups, deploys and scheduled runs, new image versions
 - Sent to ntfy, Discord, email or a signed webhook
 - CPU, memory and container alerts link to the charts and logs zoomed to five minutes before the trouble started until five minutes after the alert fired
 
@@ -166,7 +168,7 @@ Back up `/var/lib/dockermanager`, or the `data` volume with Docker, before you u
 
 The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "DockerManager update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.10.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.11.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -192,6 +194,9 @@ The agent samples every 10 seconds, also while the controller is unreachable. It
 
 - Containers are read from their cgroup v2 files and network namespace in `/proc`, which is cheap even with many containers. On cgroup v1 hosts the agent falls back to the engine's stats endpoint.
 - Host traffic counts physical interfaces only, so bridge and veth traffic is not counted twice. Disk traffic counts whole disks, not partitions, LVM or RAID devices.
+- Filesystems are real ones (ext4, xfs, btrfs, zfs, NFS, SMB and the like), once per device, at their shortest mount point. Mounts inside `/var/lib/docker` and `/var/lib/containers` are left out, but a separate partition at `/var/lib/docker`, `/var/lib/containers` or `/var/lib/containers/storage` is kept. The SMB and NFS shares the agent mounts for a backup are not counted as part of the host.
+- The host's Metrics tab charts the share of each filesystem in use, one line each for up to six filesystems. The table lists all of them. On the host's Settings tab, each filesystem can stop keeping history or stop raising the "Filesystem almost full" and "Filesystem fills up soon" alerts. History already recorded stays until it ages out.
+- The Filesystems list on the Storage tab says when each filesystem fills up at its current growth, like "Full in about 12 days at 4 GB a day". The estimate is a straight line through the minute averages of the last 7 days. It starts after an hour of history and says how much it is based on, so an estimate from a few hours reads as a first guess. The controller works it out every 10 minutes in the background, one query per host, so pages and alert checks only read the result.
 - Container CPU is shown as a share of the whole host, like the host itself. 100% means every core is busy.
 - History is keyed by container name, so it continues when compose recreates a container.
 - Network traffic shows in bits per second by default, counted in steps of 1000 like line speeds, so 125 KB/s reads 1 Mbps. Disk traffic stays in bytes per second. Each user can switch network traffic to bytes per second in Settings.
@@ -304,20 +309,21 @@ Database files in a named volume are included while the database container is st
 
 Every 30 seconds the controller looks at what the agents report. A condition has to hold for the rule's minutes before it fires, and the channels hear about it once when it starts and once when it clears:
 
-| Rule                                   | Default                                                                       |
-| -------------------------------------- | ----------------------------------------------------------------------------- |
-| Host offline                           | 2 minutes without the agent                                                   |
-| Host CPU or memory high                | above 90% for 10 minutes                                                      |
-| Filesystem almost full                 | above 90%                                                                     |
-| Container unhealthy                    | failing healthcheck for 2 minutes                                             |
-| Container restarting                   | restarting for 1 minute                                                       |
-| Container crashed                      | a container of a deployed stack exited with an error, not stopped by a signal |
-| Container near its memory limit        | above 95% of its own limit for 5 minutes                                      |
-| Backup failed, deploy or update failed | once per run                                                                  |
-| Scheduled run failed                   | once per run                                                                  |
-| Image update available                 | once per new version                                                          |
-| DockerManager update available         | once per new release                                                          |
-| Firewall rules undone                  | when new rules were not kept in time                                          |
+| Rule                                   | Default                                                                           |
+| -------------------------------------- | --------------------------------------------------------------------------------- |
+| Host offline                           | 2 minutes without the agent                                                       |
+| Host CPU or memory high                | above 90% for 10 minutes                                                          |
+| Filesystem almost full                 | above 90%                                                                         |
+| Filesystem fills up soon               | full within 7 days at the growth of the last week, once there is a day of history |
+| Container unhealthy                    | failing healthcheck for 2 minutes                                                 |
+| Container restarting                   | restarting for 1 minute                                                           |
+| Container crashed                      | a container of a deployed stack exited with an error, not stopped by a signal     |
+| Container near its memory limit        | above 95% of its own limit for 5 minutes                                          |
+| Backup failed, deploy or update failed | once per run                                                                      |
+| Scheduled run failed                   | once per run                                                                      |
+| Image update available                 | once per new version                                                              |
+| DockerManager update available         | once per new release                                                              |
+| Firewall rules undone                  | when new rules were not kept in time                                              |
 
 Each rule can be turned off, given another threshold or duration, and sent to some channels only, on the Alerts page. Alerts of a host whose agent is offline stay open, because there is no data to say they are over. Right after the controller starts, offline hosts are reported only after 3 minutes, so agents have time to reconnect.
 
