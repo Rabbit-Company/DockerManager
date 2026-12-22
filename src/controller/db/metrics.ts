@@ -216,9 +216,10 @@ export interface ChartView {
  * It is narrowed to end by now and widened to MIN_WINDOW, and the range grows to the shortest that holds
  * its start, so a link from an alert still opens on the right span days later.
  */
-export function chartView(params: URLSearchParams, now = Math.floor(Date.now() / 1000)): ChartView {
+/** Without a range in the link, charts open on `fallback`, the range the user picked in Settings. */
+export function chartView(params: URLSearchParams, now = Math.floor(Date.now() / 1000), fallback: Range = "1h"): ChartView {
 	const asked = params.get("range");
-	let range: Range = isRange(asked) ? asked : "1h";
+	let range: Range = isRange(asked) ? asked : fallback;
 	const from = Number(params.get("from"));
 	let to = Number(params.get("to"));
 	if (!params.has("from") || !params.has("to") || !Number.isInteger(from) || !Number.isInteger(to) || to <= from) return { range, window: null };

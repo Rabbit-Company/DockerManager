@@ -1,3 +1,4 @@
+import type { Clock } from "../shared/display.ts";
 import { outputTime } from "../shared/output-time.ts";
 
 /** Docker puts an RFC 3339 time with up to nine fraction digits in front of each line when asked for timestamps. */
@@ -16,11 +17,14 @@ export class LogTimeFormatter {
 	private pending = "";
 	private continuing = false;
 
-	constructor(private readonly timeZone?: string) {}
+	constructor(
+		private readonly timeZone?: string,
+		private readonly clock: Clock = "24h",
+	) {}
 
 	private line(text: string): string {
 		const parsed = dockerTime(text);
-		return `${outputTime(parsed?.date ?? new Date(), { timeZone: this.timeZone })} ${parsed?.rest ?? text}`;
+		return `${outputTime(parsed?.date ?? new Date(), { timeZone: this.timeZone, clock: this.clock })} ${parsed?.rest ?? text}`;
 	}
 
 	push(text: string): string {

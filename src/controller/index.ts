@@ -43,6 +43,8 @@ import { errorPage } from "./ssr/pages/account.ts";
 import type { AppMiddleware, AppState } from "./types.ts";
 import { ScheduledRuns } from "./schedules.ts";
 import { ReleaseCheck } from "./release.ts";
+import { displayScope } from "./display.ts";
+import { settingsRoutes } from "./routes/web/settings.ts";
 
 const csp = (styleNonce: string | null) =>
 	[
@@ -140,6 +142,7 @@ export function createApp(
 	firewall.onReverted = (hostId, detail) => void alerting.firewallReverted(hostId, detail).catch(() => {});
 	connectAlerts(alerting, deployments, backups, updates);
 	const app = new Web<AppState>();
+	app.use(displayScope());
 	app.use(ipExtract(config.server.trustProxy));
 	app.use(securityHeaders());
 	app.use(
@@ -166,6 +169,8 @@ export function createApp(
 	app.use("/login", posts(600_000, 20));
 	app.use("/login/2fa", posts(600_000, 10));
 	app.use("/setup", posts(600_000, 10));
+	app.use("/settings/password", posts(600_000, 10));
+	app.use("/settings/authenticator", posts(600_000, 10));
 	app.use("/api/agent/enroll", posts(600_000, 30));
 
 	app.get("/health", () => Response.json({ ok: true, version: VERSION, agents: hub.onlineCount() }, { headers: { "Cache-Control": NO_STORE } }));
@@ -176,6 +181,7 @@ export function createApp(
 
 	agentRoutes(app, hub);
 	accountRoutes(app);
+	settingsRoutes(app, hub);
 	stackRoutes(app, hub, deployments, updates, backups, scheduledRuns);
 	backupRoutes(app, hub, backups);
 	alertRoutes(app, hub, alerting);

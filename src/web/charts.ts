@@ -1,4 +1,5 @@
-import { cpuShare, bytes, percent, rate } from "../shared/units.ts";
+import { cpuShare, bytes, networkRate, percent, rate } from "../shared/units.ts";
+import { networkUnit } from "./prefs.ts";
 import { formatTime, lastValue, LineChart, type ChartData, type TimeWindow } from "./chart.ts";
 
 interface Series {
@@ -250,6 +251,7 @@ class ChartsPanel {
 		const cpus = this.cpus();
 		const isHost = this.target === "";
 		const memLimit = lastValue(v.memLimit);
+		const network = networkUnit();
 		const shared = { t: v.t, w: v.w, from: v.from, to: v.to };
 		return {
 			cpu: {
@@ -270,9 +272,9 @@ class ChartsPanel {
 			},
 			net: {
 				...shared,
-				kind: "rate",
+				kind: network === "bits" ? "bitrate" : "rate",
 				label: "Network traffic",
-				format: rate,
+				format: (value) => networkRate(value, network),
 				series: [
 					{ label: "Received", slot: 1, values: v.netRx },
 					{ label: "Sent", slot: 2, values: v.netTx },
@@ -357,6 +359,7 @@ class ChartsPanel {
 		const d = this.view;
 		if (!details?.open || !d) return;
 		const cpus = this.cpus();
+		const network = networkUnit();
 		const table = document.createElement("table");
 		table.className = "table";
 		const head = table.createTHead().insertRow();
@@ -376,7 +379,14 @@ class ChartsPanel {
 			const time = row.insertCell();
 			time.textContent = formatTime(t, d.w[i]);
 			time.className = "nowrap";
-			const texts = [percent(cells[0]), cells[1] === null ? "no data" : bytes(cells[1]!), rate(cells[2]), rate(cells[3]), rate(cells[4]), rate(cells[5])];
+			const texts = [
+				percent(cells[0]),
+				cells[1] === null ? "no data" : bytes(cells[1]!),
+				networkRate(cells[2], network),
+				networkRate(cells[3], network),
+				rate(cells[4]),
+				rate(cells[5]),
+			];
 			for (const text of texts) {
 				const cell = row.insertCell();
 				cell.textContent = text;

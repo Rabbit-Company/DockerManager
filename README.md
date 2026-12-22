@@ -33,6 +33,7 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 - A zoomed view lives in the page address, so it can be shared, bookmarked or reloaded
 - Image, container, volume and build cache sizes
 - NVMe SMART health and wear, and Linux software RAID state
+- Network traffic in bits per second (Mbps) like internet providers advertise it, or bytes per second, chosen per user
 
 **Compose stacks**
 
@@ -71,9 +72,16 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 - Sent to ntfy, Discord, email or a signed webhook
 - CPU, memory and container alerts link to the charts and logs zoomed to five minutes before the trouble started until five minutes after the alert fired
 
+**Settings per user**
+
+- Light, dark or system theme, your own time zone and a 12 or 24 hour clock
+- Network traffic in bits or bytes per second, and sizes as GB (1024), GiB or decimal GB
+- The range charts open on
+
 **Security**
 
 - Mandatory authenticator codes, a guarded first run setup and an audit log of every action
+- Change your password or move to a new authenticator app, and sign out other browsers
 - Agents connect out to the controller, so no port is opened on the hosts
 - Secrets and .env files encrypted at rest
 
@@ -107,7 +115,7 @@ The script picks the build for x86_64 or ARM64, checks the download against its 
 
 Settings live in `/etc/dockermanager/controller.env`, all of them listed in `.env.example`. The database and the encryption key live in `/var/lib/dockermanager`, so back up that folder. Logs: `journalctl -u dockermanager-controller`.
 
-`TZ` sets the time zone of backup schedules, job output and container logs. The installer takes it from the system.
+`TZ` sets the time zone of backup schedules and job output, and the default time zone of the pages. Each user can pick another in Settings. The installer takes it from the system.
 
 ### With Docker
 
@@ -158,7 +166,7 @@ Back up `/var/lib/dockermanager`, or the `data` volume with Docker, before you u
 
 The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "DockerManager update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.9.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.10.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -186,6 +194,7 @@ The agent samples every 10 seconds, also while the controller is unreachable. It
 - Host traffic counts physical interfaces only, so bridge and veth traffic is not counted twice. Disk traffic counts whole disks, not partitions, LVM or RAID devices.
 - Container CPU is shown as a share of the whole host, like the host itself. 100% means every core is busy.
 - History is keyed by container name, so it continues when compose recreates a container.
+- Network traffic shows in bits per second by default, counted in steps of 1000 like line speeds, so 125 KB/s reads 1 Mbps. Disk traffic stays in bytes per second. Each user can switch network traffic to bytes per second in Settings.
 
 The controller keeps raw samples for 24 hours, minute averages for 14 days and hourly averages for a year. Each average also keeps the peak. Change this with `METRICS_RAW_HOURS`, `METRICS_MINUTE_DAYS` and `METRICS_HOUR_DAYS`. With 50 containers per host, raw samples take about 430,000 rows per host per day.
 
@@ -345,11 +354,35 @@ How it works on the host:
 - After a reboot the agent puts the kept rules back when it starts, and every minute it checks that the table is still there. Restarting `nftables.service` runs `flush ruleset`, which removes every table, so the agent writes it again.
 - "Remove all rules" deletes the table.
 
+## Settings
+
+Open **Settings** from the menu under your name. Everything on the page applies to your account only.
+
+| Setting               | Default                | Choices                                          |
+| --------------------- | ---------------------- | ------------------------------------------------ |
+| Theme                 | System                 | System, light, dark                              |
+| Network traffic       | Bits per second (Mbps) | Bits or bytes per second                         |
+| Memory and disk sizes | 1 GB = 1024 MB         | 1 GB = 1024 MB, 1 GiB = 1024 MiB, 1 GB = 1000 MB |
+| Time zone             | The controller's `TZ`  | Any IANA time zone                               |
+| Clock                 | 24 hour                | 24 or 12 hour                                    |
+| Charts open on        | 1h                     | 1h, 6h, 24h, 7d, 30d, 1y                         |
+
+The time zone and clock apply to dates on the pages, charts and container logs. Job output keeps the controller's clock, because the time is written into each line when it runs.
+
+Below the display settings:
+
+- **Password**: needs the current password. Every other session is signed out.
+- **Authenticator app**: scan a new code, then confirm with the current password and a code from the new app. The old app keeps working until then.
+- **Signed in sessions**: every browser signed in to your account, with its address and when it expires. Sign out one, or all but this one.
+
+Password and authenticator changes allow 10 attempts per 10 minutes, and every change is in the audit log.
+
 ## Security
 
 The agent talks to the Docker socket, which is equal to root on that host. Whoever controls the controller controls every host, so:
 
 - Every account needs a password and an authenticator code. A code can be used once.
+- Changing the password signs out every other session, and other sessions can be signed out from Settings at any time.
 - The first run page is guarded by a setup token, so nobody else on the network can create the first account.
 - Agent secrets, join tokens and session tokens are stored only as digests.
 - Forms carry a CSRF token, writes from other origins are refused and the browser socket checks the origin.

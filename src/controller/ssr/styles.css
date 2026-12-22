@@ -27,8 +27,9 @@
 	color-scheme: light;
 }
 
+/* Dark colors follow the system, unless the user picked light or dark in Settings. */
 @media (prefers-color-scheme: dark) {
-	:root {
+	:root:not([data-theme="light"]) {
 		--bg: #0d1117;
 		--surface: #151b23;
 		--surface-2: #1c2430;
@@ -53,6 +54,32 @@
 		--axis: #3a4552;
 		color-scheme: dark;
 	}
+}
+
+:root[data-theme="dark"] {
+	--bg: #0d1117;
+	--surface: #151b23;
+	--surface-2: #1c2430;
+	--border: #2a3441;
+	--text: #e6ebf1;
+	--muted: #8d99a8;
+	--accent: #4f8cff;
+	--accent-text: #08101f;
+	--accent-soft: #19284a;
+	--ok: #4ade80;
+	--ok-soft: #12301f;
+	--warn: #facc15;
+	--warn-soft: #3a2f0c;
+	--bad: #f87171;
+	--bad-soft: #3d1717;
+	--idle: #8d99a8;
+	--idle-soft: #232c38;
+	--shadow: 0 1px 2px rgb(0 0 0 / 40%);
+	--series-1: #338ced;
+	--series-2: #e76624;
+	--grid: #232c37;
+	--axis: #3a4552;
+	color-scheme: dark;
 }
 
 *,
@@ -415,7 +442,12 @@ code,
 	font: inherit;
 	font-size: 0.9rem;
 	text-align: left;
+	text-decoration: none;
 	cursor: pointer;
+}
+
+.menu-item[aria-current="page"] {
+	font-weight: 600;
 }
 
 .menu-item:hover {

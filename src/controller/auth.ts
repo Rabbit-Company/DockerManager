@@ -1,6 +1,7 @@
 import { getClientIp } from "@rabbit-company/web-middleware/ip-extract";
 import { config } from "./config.ts";
 import { findSession, getUser, type Session, type User } from "./db/users.ts";
+import { useDisplayOf } from "./display.ts";
 import { readCookie, SESSION_COOKIE } from "./lib/cookies.ts";
 import { safeEqual } from "./lib/crypto.ts";
 import { ApiError } from "./lib/errors.ts";
@@ -33,6 +34,7 @@ export async function currentAuth(ctx: AppContext, options: { allowMfaPending?: 
 		state[AUTH] = auth;
 	}
 	if (auth && auth.session.mfaPending && !options.allowMfaPending) return null;
+	if (auth && !auth.session.mfaPending) useDisplayOf(auth.user);
 	return auth;
 }
 

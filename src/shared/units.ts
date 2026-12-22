@@ -1,15 +1,53 @@
-const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
+import { display, type SizeUnit } from "./display.ts";
 
-export function bytes(value: number | null | undefined): string {
+const SIZES: Record<SizeUnit, { base: number; units: string[] }> = {
+	binary: { base: 1024, units: ["B", "KB", "MB", "GB", "TB", "PB"] },
+	iec: { base: 1024, units: ["B", "KiB", "MiB", "GiB", "TiB", "PiB"] },
+	decimal: { base: 1000, units: ["B", "KB", "MB", "GB", "TB", "PB"] },
+};
+
+function sizeExp(value: number, base: number, count: number): number {
+	return Math.max(0, Math.min(count - 1, Math.floor(Math.log(value) / Math.log(base) + 1e-9)));
+}
+
+/** A size such as 1.5 GB, in the unit the viewer picked in Settings unless one is given. */
+export function bytes(value: number | null | undefined, unit: SizeUnit = display().sizeUnit): string {
 	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "0 B";
-	const exp = Math.min(UNITS.length - 1, Math.floor(Math.log(value) / Math.log(1024)));
-	const n = value / 1024 ** exp;
-	return `${n >= 100 || exp === 0 ? Math.round(n) : n.toFixed(1).replace(/\.0$/, "")} ${UNITS[exp]}`;
+	const { base, units } = SIZES[unit];
+	const exp = sizeExp(value, base, units.length);
+	const n = value / base ** exp;
+	return `${n >= 100 || exp === 0 ? Math.round(n) : n.toFixed(1).replace(/\.0$/, "")} ${units[exp]}`;
 }
 
 export function rate(value: number | null | undefined): string {
 	if (typeof value !== "number" || !Number.isFinite(value)) return "no data";
 	return `${bytes(value)}/s`;
+}
+
+/** How network traffic reads: bits per second like an ISP advertises, or bytes per second like a file transfer. */
+export type NetworkUnit = "bits" | "bytes";
+
+export const NETWORK_UNITS: readonly NetworkUnit[] = ["bits", "bytes"];
+
+export function isNetworkUnit(value: unknown): value is NetworkUnit {
+	return value === "bits" || value === "bytes";
+}
+
+const BIT_UNITS = ["bps", "Kbps", "Mbps", "Gbps", "Tbps", "Pbps"];
+
+/** Bytes per second as bits per second, in steps of 1000 the way line speeds are counted. */
+export function bitRate(value: number | null | undefined): string {
+	if (typeof value !== "number" || !Number.isFinite(value)) return "no data";
+	const bits = value * 8;
+	if (bits <= 0) return "0 bps";
+	const exp = Math.max(0, Math.min(BIT_UNITS.length - 1, Math.floor(Math.log10(bits) / 3)));
+	const n = bits / 1000 ** exp;
+	return `${n >= 100 || exp === 0 ? Math.round(n) : n.toFixed(1).replace(/\.0$/, "")} ${BIT_UNITS[exp]}`;
+}
+
+/** A network rate, given in bytes per second, in the unit the user picked. */
+export function networkRate(value: number | null | undefined, unit: NetworkUnit): string {
+	return unit === "bits" ? bitRate(value) : rate(value);
 }
 
 export function percent(value: number | null | undefined): string {
@@ -46,20 +84,33 @@ function niceStep(raw: number): number {
 	return nice * 10 ** exp;
 }
 
-/** Round axis ticks from zero to at least `max`. Byte scales step in whole KB, MB or GB. */
-export function ticks(max: number, kind: "number" | "bytes", count = 4): number[] {
+/** Round axis ticks from zero to at least `max`. Byte scales step in whole KB, MB or GB, bit scales in whole Kbps, Mbps or Gbps. */
+export function ticks(max: number, kind: "number" | "bytes" | "bits", count = 4): number[] {
 	if (!(max > 0)) return [0, 1];
 	let unit = 1;
-	if (kind === "bytes") unit = 1024 ** Math.max(0, Math.floor(Math.log(max) / Math.log(1024)));
+	if (kind === "bytes") {
+		const { base, units } = SIZES[display().sizeUnit];
+		unit = base ** sizeExp(max, base, units.length);
+	}
+	if (kind === "bits") unit = 1000 ** Math.max(0, Math.floor(Math.log10(max) / 3));
 	const step = niceStep(max / unit / count) * unit;
 	const out: number[] = [];
 	for (let v = 0; v < max + step * 0.999; v += step) out.push(Number(v.toPrecision(12)));
 	return out;
 }
 
-export function compactBytes(value: number): string {
+export function compactBytes(value: number, unit: SizeUnit = display().sizeUnit): string {
 	if (value === 0) return "0";
-	const exp = Math.min(UNITS.length - 1, Math.floor(Math.log(value) / Math.log(1024)));
-	const n = value / 1024 ** exp;
-	return `${Number.isInteger(n) ? n : n.toFixed(1)} ${UNITS[exp]}`;
+	const { base, units } = SIZES[unit];
+	const exp = sizeExp(value, base, units.length);
+	const n = Number((value / base ** exp).toPrecision(12));
+	return `${Number.isInteger(n) ? n : n.toFixed(1)} ${units[exp]}`;
+}
+
+/** An axis label for a value in bits per second, like 250 Mbps. */
+export function compactBits(value: number): string {
+	if (value === 0) return "0";
+	const exp = Math.max(0, Math.min(BIT_UNITS.length - 1, Math.floor(Math.log10(value) / 3)));
+	const n = Number((value / 1000 ** exp).toPrecision(12));
+	return `${Number.isInteger(n) ? n : n.toFixed(1)} ${BIT_UNITS[exp]}`;
 }

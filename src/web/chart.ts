@@ -1,11 +1,13 @@
 import { Chart, Filler, LinearScale, LineController, LineElement, PointElement, Tooltip, type ChartDataset, type ChartOptions, type Scale } from "chart.js";
 import zoomPlugin from "chartjs-plugin-zoom";
 import { outputTime } from "../shared/output-time.ts";
-import { compactBytes, ticks } from "../shared/units.ts";
+import { pageDisplay } from "./prefs.ts";
+import { compactBits, compactBytes, ticks } from "../shared/units.ts";
 
 Chart.register(LineController, LineElement, PointElement, LinearScale, Filler, Tooltip, zoomPlugin);
 
-export type ChartKind = "percent" | "bytes" | "rate";
+/** Values are bytes for every kind but percent. A bitrate chart reads them as bits per second. */
+export type ChartKind = "percent" | "bytes" | "rate" | "bitrate";
 
 export interface ChartSeries {
 	label: string;
@@ -45,6 +47,7 @@ export const MIN_SPAN = 60;
 
 function axisLabel(kind: ChartKind, v: number): string {
 	if (kind === "percent") return `${Number(v.toPrecision(3))}%`;
+	if (kind === "bitrate") return compactBits(v * 8);
 	return kind === "rate" ? `${compactBytes(v)}/s` : compactBytes(v);
 }
 
@@ -63,8 +66,12 @@ export function timeTicks(from: number, to: number, width: number): { values: nu
 	return { values, step };
 }
 
-/** Charts use the controller's time zone, like job output and logs. */
-const ZONE = (typeof document !== "undefined" && document.querySelector<HTMLMetaElement>('meta[name="time-zone"]')?.content) || undefined;
+/** Charts use the viewer's time zone and clock from Settings, like job output and logs. */
+const ZONE = pageDisplay().timeZone;
+const CLOCK = pageDisplay().clock;
+const HOUR_CYCLE = CLOCK === "12h" ? "h12" : "h23";
+/** 14:05 keeps its leading zero, a 12 hour clock reads 2:05 pm. */
+const HOUR = CLOCK === "12h" ? "numeric" : "2-digit";
 
 function zoneFormat(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
 	try {
@@ -74,8 +81,8 @@ function zoneFormat(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
 	}
 }
 
-const hms = zoneFormat({ hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-const hm = zoneFormat({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const hms = zoneFormat({ hour: HOUR, minute: "2-digit", second: "2-digit", hourCycle: HOUR_CYCLE });
+const hm = zoneFormat({ hour: HOUR, minute: "2-digit", hourCycle: HOUR_CYCLE });
 const md = zoneFormat({ month: "short", day: "numeric" });
 
 /** Seconds the chart's time zone is ahead of UTC at time t, so ticks land on whole hours and days there. */
@@ -91,8 +98,7 @@ function tickLabel(t: number, step: number): string {
 
 /** Like 2026-11-16 14:43, with seconds when steps are under a minute, so rows ten seconds apart do not read alike. */
 export function formatTime(t: number, step = 60): string {
-	const text = outputTime(new Date(t * 1000), { timeZone: ZONE });
-	return step < 60 ? text : text.slice(0, 16);
+	return outputTime(new Date(t * 1000), { timeZone: ZONE, clock: CLOCK, seconds: step < 60 });
 }
 
 export function lastValue(values: (number | null)[]): number | null {
@@ -356,8 +362,18 @@ export class LineChart {
 				if (v !== null && v !== undefined && v > peak) peak = v;
 			}
 		});
-		const top = data.max && data.max > 0 && !this.window ? Math.max(data.max, peak) : peak > 0 ? peak * 1.1 : data.kind === "percent" ? 1 : 1024;
-		let values = ticks(top, data.kind === "percent" ? "number" : "bytes");
+		const top =
+			data.max && data.max > 0 && !this.window
+				? Math.max(data.max, peak)
+				: peak > 0
+					? peak * 1.1
+					: data.kind === "percent"
+						? 1
+						: data.kind === "bitrate"
+							? 125
+							: 1024;
+		/** Bit scales step in round Kbps or Mbps, so their ticks are worked out in bits and turned back into bytes. */
+		let values = data.kind === "bitrate" ? ticks(top * 8, "bits").map((v) => v / 8) : ticks(top, data.kind === "percent" ? "number" : "bytes");
 		let yMax = values[values.length - 1]!;
 		if (!this.window && data.max && data.max >= peak) {
 			values = values.filter((v) => v <= data.max!);

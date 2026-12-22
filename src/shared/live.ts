@@ -1,4 +1,4 @@
-import { bytes, cpuShare, fraction, percent, rate } from "./units.ts";
+import { bytes, cpuShare, fraction, networkRate, percent, rate, type NetworkUnit } from "./units.ts";
 
 export type LiveField = "cpu" | "mem" | "net" | "blk";
 
@@ -14,7 +14,7 @@ export interface LiveValues {
 }
 
 /** The same text the browser writes when a new sample arrives, used by the server render and by the browser on every sample. */
-export function fieldText(field: LiveField, v: LiveValues | null): { text: string; share: number | null } {
+export function fieldText(field: LiveField, v: LiveValues | null, network: NetworkUnit = "bits"): { text: string; share: number | null } {
 	if (v === null) return { text: "no data", share: null };
 	switch (field) {
 		case "cpu": {
@@ -24,7 +24,10 @@ export function fieldText(field: LiveField, v: LiveValues | null): { text: strin
 		case "mem":
 			return { text: v.mem === null ? "no data" : bytes(v.mem), share: fraction(v.mem, v.memLimit) };
 		case "net":
-			return { text: v.netRx === null && v.netTx === null ? "no data" : `in ${rate(v.netRx)}, out ${rate(v.netTx)}`, share: null };
+			return {
+				text: v.netRx === null && v.netTx === null ? "no data" : `in ${networkRate(v.netRx, network)}, out ${networkRate(v.netTx, network)}`,
+				share: null,
+			};
 		case "blk":
 			return { text: v.blkRead === null && v.blkWrite === null ? "no data" : `read ${rate(v.blkRead)}, write ${rate(v.blkWrite)}`, share: null };
 	}

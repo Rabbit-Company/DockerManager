@@ -1,6 +1,6 @@
 import type { ContainerMetrics, DiskUsage, Filesystem, HostMetrics } from "../../../shared/protocol.ts";
 import { fieldText, type LiveField, type LiveValues } from "../../../shared/live.ts";
-import { bytes, fraction, meterTone, percent } from "../../../shared/units.ts";
+import { bytes, fraction, meterTone, percent, type NetworkUnit } from "../../../shared/units.ts";
 import { RANGES, type Range } from "../../db/metrics.ts";
 import { html, type SafeHtml } from "../html.ts";
 
@@ -29,9 +29,9 @@ export function live(
 	target: string,
 	field: LiveField,
 	values: LiveValues | null,
-	options: { meter?: boolean; detail?: string } = {},
+	options: { meter?: boolean; detail?: string; network?: NetworkUnit } = {},
 ): SafeHtml {
-	const { text, share } = fieldText(field, values);
+	const { text, share } = fieldText(field, values, options.network);
 	return html`<span class="metric" data-m-host="${hostId}" data-m-target="${target}" data-m-field="${field}"
 		><span class="metric-text">${text}</span
 		>${options.detail ? html` <span class="metric-detail muted">${options.detail}</span>` : ""}${options.meter ? meter(share) : ""}</span

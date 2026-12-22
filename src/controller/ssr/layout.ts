@@ -26,7 +26,7 @@ export interface TreeHost {
 	projects: { name: string; stackId: number | null; containers: { id: string; name: string; state: string }[] }[];
 }
 
-export type Section = "alerts" | "updates" | "backups" | "audit";
+export type Section = "alerts" | "updates" | "backups" | "audit" | "settings";
 
 export interface ShellOptions {
 	title: string;
@@ -48,11 +48,30 @@ export interface ShellOptions {
 	nonce?: string;
 }
 
-function head(title: string, editor = false, nonce?: string, terminal = false): SafeHtml {
+/** The user's choices from Settings, for the scripts that write values and times after the page loads. */
+function prefsMeta(auth?: Auth): SafeHtml {
+	const prefs = auth?.user.prefs;
+	return html`<meta name="color-scheme" content="${prefs && prefs.theme !== "system" ? prefs.theme : "dark light"}" />
+		<meta name="time-zone" content="${prefs?.timeZone ?? localTimeZone()}" />
+		${
+			prefs
+				? html`<meta name="network-unit" content="${prefs.networkUnit}" />
+						<meta name="size-unit" content="${prefs.sizeUnit}" />
+						<meta name="clock" content="${prefs.clock}" />`
+				: ""
+		}`;
+}
+
+/** A fixed light or dark theme on the root element. Without one the page follows the system. */
+function themeAttr(auth?: Auth): SafeHtml {
+	const theme = auth?.user.prefs.theme;
+	return theme && theme !== "system" ? html` data-theme="${theme}"` : html``;
+}
+
+function head(title: string, editor = false, nonce?: string, terminal = false, auth?: Auth): SafeHtml {
 	return html`<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<meta name="color-scheme" content="dark light" />
-		<meta name="time-zone" content="${localTimeZone()}" />
+		${prefsMeta(auth)}
 		<title>${title} - ${APP_NAME}</title>
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<link rel="stylesheet" href="${assets.css.path}" />
@@ -134,7 +153,7 @@ function icon(path: string): SafeHtml {
 	</svg>`;
 }
 
-const SECTIONS: [Section, string, string][] = [
+const SECTIONS: [Exclude<Section, "settings">, string, string][] = [
 	["alerts", "/alerts", "Alerts"],
 	["updates", "/updates", "Updates"],
 	["backups", "/backups", "Backups"],
@@ -180,6 +199,7 @@ function header(options: ShellOptions): SafeHtml {
 						<strong>${auth.user.username}</strong>
 						<span class="muted small">${ROLE_LABEL[auth.user.role]}</span>
 					</div>
+					<a class="menu-item" href="/settings" ${options.section === "settings" ? html`aria-current="page"` : ""}>Settings</a>
 					<form method="post" action="/logout">
 						<input type="hidden" name="_csrf" value="${auth.session.csrf}" />
 						<button class="menu-item" type="submit">Sign out</button>
@@ -208,9 +228,9 @@ function footRelease(): SafeHtml {
 }
 
 export function shell(options: ShellOptions, content: SafeHtml): string {
-	return `<!doctype html>${html`<html lang="en">
+	return `<!doctype html>${html`<html lang="en" ${themeAttr(options.auth)}>
 		<head>
-			${head(options.title, options.editor, options.nonce, options.console)}
+			${head(options.title, options.editor, options.nonce, options.console, options.auth)}
 		</head>
 		<body data-watch="${[...new Set([...(options.watch ?? []), "alerts"])].join(" ")}" data-socket-csrf="${options.auth.session.csrf}">
 			${header(options)}

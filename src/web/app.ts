@@ -1,3 +1,4 @@
+import { pageDisplay } from "./prefs.ts";
 import { outputTime } from "../shared/output-time.ts";
 import { AnsiParser, renderSegments } from "./ansi.ts";
 import type { LogWindowResult } from "../shared/protocol.ts";
@@ -138,9 +139,9 @@ function logs(live: Live): void {
 	const charts = document.querySelector<HTMLElement>("[data-charts]");
 	const linked = charts && Number(charts.dataset.host) === host ? initialWindow(charts) : null;
 	if (linked) span = { since: Math.max(1, Math.floor(linked.min)), until: Math.ceil(linked.max) };
-	const timeZone = document.querySelector<HTMLMetaElement>('meta[name="time-zone"]')?.content || undefined;
-	const clock = (seconds: number) => outputTime(new Date(seconds * 1000), { timeZone });
-	let times = new LogTimeFormatter(timeZone);
+	const { timeZone, clock: hours } = pageDisplay();
+	const clock = (seconds: number) => outputTime(new Date(seconds * 1000), { timeZone, clock: hours });
+	let times = new LogTimeFormatter(timeZone, hours);
 	const colors = new AnsiParser(true);
 	let shown = 0;
 
@@ -267,7 +268,7 @@ function logs(live: Live): void {
 		if (stream) live.send({ type: "logs.close", stream });
 		stream = null;
 		started = false;
-		times = new LogTimeFormatter(timeZone);
+		times = new LogTimeFormatter(timeZone, hours);
 		showMode();
 		const limit = Number(tailSelect.value);
 		if (span) {
@@ -287,7 +288,7 @@ function logs(live: Live): void {
 		if (result.earliest === null) return "[no log lines in this window. The container has no log lines kept at all.]";
 		const earliest = result.earliest ? dockerTime(`${result.earliest} `)?.date : undefined;
 		if (!earliest || !span || earliest.getTime() / 1000 <= span.since) return "[no log lines in this window]";
-		return `[no log lines in this window. The oldest line kept is from ${outputTime(earliest, { timeZone })}. Older lines were rotated away, or belonged to a container this one replaced.]`;
+		return `[no log lines in this window. The oldest line kept is from ${outputTime(earliest, { timeZone, clock: hours })}. Older lines were rotated away, or belonged to a container this one replaced.]`;
 	};
 
 	live.handlers.push((message) => {
@@ -308,7 +309,10 @@ function logs(live: Live): void {
 				const ending = message.error ? `[the logs of this window could not be read: ${message.error}]` : windowEnd(message.result);
 				append(`${shown > 0 && !output.textContent?.endsWith("\n") ? "\n" : ""}${ending}\n`, true);
 			} else {
-				append(`\n${outputTime(new Date(), { timeZone })} [${message.error ? `log stream ended: ${message.error}` : "log stream ended"}]\n`, true);
+				append(
+					`\n${outputTime(new Date(), { timeZone, clock: hours })} [${message.error ? `log stream ended: ${message.error}` : "log stream ended"}]\n`,
+					true,
+				);
 			}
 			stream = null;
 		}

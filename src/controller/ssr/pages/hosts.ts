@@ -6,6 +6,7 @@ import { html, type SafeHtml } from "../html.ts";
 import { dot } from "../layout.ts";
 import type { ChartView, Range } from "../../db/metrics.ts";
 import { canSelfUpdate, isOlderVersion, VERSION } from "../../../shared/version.ts";
+import type { NetworkUnit } from "../../../shared/units.ts";
 import { chartsPanel, containerValues, engineDiskPanel, filesystemsPanel, hostValues, live } from "./metrics.ts";
 
 export interface HostView {
@@ -735,6 +736,7 @@ export function containerPage(input: {
 	cpus: number | null;
 	range: Range;
 	window?: ChartView["window"];
+	networkUnit: NetworkUnit;
 }): SafeHtml {
 	const { summary, detail } = input;
 	const metric = containerValues(
@@ -768,7 +770,9 @@ export function containerPage(input: {
 						}</strong
 					>
 				</div>
-				<div class="summary-item"><span>Network</span><strong>${running ? live(input.hostId, summary.name, "net", metric) : "not running"}</strong></div>
+				<div class="summary-item">
+					<span>Network</span><strong>${running ? live(input.hostId, summary.name, "net", metric, { network: input.networkUnit }) : "not running"}</strong>
+				</div>
 				<div class="summary-item">
 					<span>Disk</span
 					><strong>${writable === undefined ? "not measured yet" : `${bytes(writable)} written`}</strong

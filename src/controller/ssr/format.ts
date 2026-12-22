@@ -1,3 +1,4 @@
+import { display } from "../../shared/display.ts";
 import { outputTime } from "../../shared/output-time.ts";
 import type { PortBinding } from "../../shared/protocol.ts";
 
@@ -17,11 +18,12 @@ export function ago(isoOrMs: string | number | null, now = Date.now()): string {
 	return new Date(then).toISOString().slice(0, 10);
 }
 
-/** Like 2026-11-16 14:43:20 in the controller's time zone (TZ), the same clock as job output and logs. */
+/** Like 2026-11-16 14:43:20 in the viewer's time zone and clock from Settings, or the controller's zone (TZ) by default. */
 export function dateTime(iso: string | null): string {
 	if (iso === null) return "";
 	const date = new Date(iso);
-	return Number.isNaN(date.getTime()) ? "" : outputTime(date);
+	const { timeZone, clock } = display();
+	return Number.isNaN(date.getTime()) ? "" : outputTime(date, { timeZone, clock });
 }
 
 export function shortId(id: string): string {

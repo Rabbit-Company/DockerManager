@@ -186,7 +186,7 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 		const params = new URL(ctx.req.url).searchParams;
 		const requested = params.get("tab");
 		const tab = isHostTab(requested) ? requested : "containers";
-		const charts = chartView(params);
+		const charts = chartView(params, undefined, auth.user.prefs.chartRange);
 		const stacks = await listStacks(host.id);
 		return render(
 			hub,
@@ -339,7 +339,8 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 				latest: hub.latest(host.id),
 				disk: hub.disk(host.id),
 				cpus: hub.latest(host.id)?.host?.cpus ?? (hub.facts(host.id) ?? host.facts)?.cpus ?? null,
-				...chartView(new URL(ctx.req.url).searchParams),
+				networkUnit: auth.user.prefs.networkUnit,
+				...chartView(new URL(ctx.req.url).searchParams, undefined, auth.user.prefs.chartRange),
 			}),
 		);
 	});
