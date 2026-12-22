@@ -19,11 +19,11 @@ export function ago(isoOrMs: string | number | null, now = Date.now()): string {
 }
 
 /** Like 2026-11-16 14:43:20 in the viewer's time zone and clock from Settings, or the controller's zone (TZ) by default. */
-export function dateTime(iso: string | null): string {
+export function dateTime(iso: string | number | null, seconds = true): string {
 	if (iso === null) return "";
 	const date = new Date(iso);
 	const { timeZone, clock } = display();
-	return Number.isNaN(date.getTime()) ? "" : outputTime(date, { timeZone, clock });
+	return Number.isNaN(date.getTime()) ? "" : outputTime(date, { timeZone, clock, seconds });
 }
 
 export function shortId(id: string): string {

@@ -24,6 +24,7 @@ export function decodeKey(key: string): Buffer {
 }
 
 function fileKey(master: Buffer, salt: Uint8Array): Buffer {
+	// This label is part of the key. It keeps the project's old name, or no backup made before the rename could be read.
 	return Buffer.from(hkdfSync("sha256", master, salt, "dockermanager backup v1", 32));
 }
 

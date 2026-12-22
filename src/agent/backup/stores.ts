@@ -9,7 +9,7 @@ export interface StoreWriter {
 	abort(): Promise<void>;
 }
 
-/** Where backup files go. Keys are relative paths like "dockermanager/host/stack/20261127-030000/files.tar.gz.dmbak". */
+/** Where backup files go. Keys are relative paths like "rabbithop/host/stack/20261127-030000/files.tar.gz.dmbak". */
 export interface Store {
 	writer(key: string): Promise<StoreWriter>;
 	read(key: string): ReadableStream<Uint8Array>;

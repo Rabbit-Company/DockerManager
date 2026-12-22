@@ -18,7 +18,9 @@ export interface StackFiles {
 
 export function defaultStacksDir(env: Record<string, string | undefined> = process.env): string {
 	if (env.STACKS_DIR) return resolve(env.STACKS_DIR);
-	return process.getuid?.() === 0 ? "/opt/dockermanager/stacks" : resolve("./data/stacks");
+	if (process.getuid?.() !== 0) return resolve("./data/stacks");
+	// Hosts set up before the rename keep their stacks where they are: compose files and bind mounts use the full path.
+	return existsSync("/opt/dockermanager/stacks") && !existsSync("/opt/rabbithop/stacks") ? "/opt/dockermanager/stacks" : "/opt/rabbithop/stacks";
 }
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;

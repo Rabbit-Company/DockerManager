@@ -58,9 +58,9 @@ const sample = checkPolicy({
 
 test("rendering replaces one table and keeps loopback, replies, SSH and container networks open", () => {
 	expect(renderRules(sample).split("\n")).toEqual([
-		"table inet dockermanager {}",
-		"delete table inet dockermanager",
-		"table inet dockermanager {",
+		"table inet rabbithop {}",
+		"delete table inet rabbithop",
+		"table inet rabbithop {",
 		"\tchain input {",
 		"\t\ttype filter hook input priority filter; policy accept;",
 		'\t\tiifname "lo" accept',
@@ -96,7 +96,7 @@ test.skipIf(!canNamespace)("the rendered rules load in nftables, and loading twi
 	const file = join(root, "rules.nft");
 	await writeFile(file, renderRules(sample));
 	await writeFile(join(root, "remove.nft"), REMOVE_TABLE);
-	const script = `nft -f ${file} && nft -f ${file} && nft list table inet dockermanager && nft -f ${join(root, "remove.nft")} && nft list tables | wc -l`;
+	const script = `nft -f ${file} && nft -f ${file} && nft list table inet rabbithop && nft -f ${join(root, "remove.nft")} && nft list tables | wc -l`;
 	const proc = Bun.spawnSync(["unshare", "-rn", "sh", "-c", script]);
 	const out = proc.stdout.toString();
 	expect(`${proc.exitCode} ${proc.stderr.toString()}`).toBe("0 ");

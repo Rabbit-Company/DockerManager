@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Host } from "../src/controller/db/hosts.ts";
@@ -60,13 +60,34 @@ describe("the agent install script", () => {
 		const root = join(work, "installed");
 		mkdirSync(join(root, "usr/local/bin"), { recursive: true });
 		mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
-		writeFileSync(join(root, "usr/local/bin/dockermanager-agent"), agentBinary("0.2.1"), { mode: 0o755 });
-		writeFileSync(join(root, "etc/systemd/system/dockermanager-agent.service"), "[Unit]\n");
+		writeFileSync(join(root, "usr/local/bin/rabbithop-agent"), agentBinary("0.2.1"), { mode: 0o755 });
+		writeFileSync(join(root, "etc/systemd/system/rabbithop-agent.service"), "[Unit]\n");
 		const r = await run(root, ["--update"]);
 		expect(r.code).toBe(0);
 		expect(r.out).toContain("updated from 0.2.1 to 9.9.9");
-		expect(readFileSync(join(root, "usr/local/bin/dockermanager-agent"), "utf8")).toBe(agentBinary("9.9.9"));
-		expect(readFileSync(join(work, "systemctl.log"), "utf8")).toContain("restart dockermanager-agent");
+		expect(readFileSync(join(root, "usr/local/bin/rabbithop-agent"), "utf8")).toBe(agentBinary("9.9.9"));
+		expect(readFileSync(join(work, "systemctl.log"), "utf8")).toContain("restart rabbithop-agent");
+	});
+
+	test("--update moves an agent from before the rename to the RabbitHop names and keeps its enrollment", async () => {
+		const root = join(work, "old");
+		mkdirSync(join(root, "usr/local/bin"), { recursive: true });
+		mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+		mkdirSync(join(root, "etc/dockermanager"), { recursive: true });
+		writeFileSync(join(root, "usr/local/bin/dockermanager-agent"), agentBinary("0.11.0"), { mode: 0o755 });
+		writeFileSync(join(root, "etc/systemd/system/dockermanager-agent.service"), "[Unit]\n");
+		writeFileSync(join(root, "etc/dockermanager/agent.json"), "{}\n");
+		const r = await run(root, ["--update"]);
+		expect(r.err).not.toContain("Error");
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("updated from 0.11.0 to 9.9.9");
+		expect(readFileSync(join(root, "etc/rabbithop/agent.json"), "utf8")).toBe("{}\n");
+		expect(readFileSync(join(root, "etc/systemd/system/rabbithop-agent.service"), "utf8")).toContain("AGENT_STATE=/etc/rabbithop/agent.json");
+		for (const old of ["etc/dockermanager", "etc/systemd/system/dockermanager-agent.service", "usr/local/bin/dockermanager-agent"])
+			expect(existsSync(join(root, old))).toBe(false);
+		const log = readFileSync(join(work, "systemctl.log"), "utf8");
+		expect(log).toContain("disable --now dockermanager-agent");
+		expect(log).toContain("enable rabbithop-agent");
 	});
 
 	test("--update refuses a host where the agent was never installed", async () => {

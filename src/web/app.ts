@@ -3,9 +3,12 @@ import { outputTime } from "../shared/output-time.ts";
 import { AnsiParser, renderSegments } from "./ansi.ts";
 import type { LogWindowResult } from "../shared/protocol.ts";
 import { CHART_WINDOW_EVENT, initialWindow, startCharts, type ChartWindowDetail, type LiveSample } from "./charts.ts";
+import { copyText, selectText } from "./copy.ts";
 import { jobOutput, type JobMessage } from "./job.ts";
 import { updateLiveValues } from "./live-metrics.ts";
 import { dockerTime, LogTimeFormatter } from "./log-time.ts";
+import { uploadForms } from "./upload.ts";
+import { upsCharts } from "./ups-charts.ts";
 
 type Incoming =
 	| { type: "auth.ok" }
@@ -365,9 +368,10 @@ function copyButtons(): void {
 		if (!button) return;
 		const source = document.getElementById(button.dataset.copy ?? "");
 		if (!source) return;
-		void navigator.clipboard.writeText(source.textContent ?? "").then(() => {
-			button.textContent = "Copied";
-			setTimeout(() => (button.textContent = "Copy"), 1500);
+		void copyText(source.textContent ?? "", { clipboard: navigator.clipboard, secure: window.isSecureContext, document }).then((copied) => {
+			if (!copied) selectText(source, document);
+			button.textContent = copied ? "Copied" : "Press Ctrl+C";
+			setTimeout(() => (button.textContent = "Copy"), copied ? 1500 : 4000);
 		});
 	});
 }
@@ -457,6 +461,8 @@ function main(): void {
 	navToggle();
 	menus();
 	countdowns();
+	uploadForms();
+	upsCharts();
 	const topics = (document.body.dataset.watch ?? "").split(" ").filter((t) => t.length > 0);
 	if (topics.length === 0 && !document.querySelector("[data-logs]")) return;
 	const live = new Live(topics);

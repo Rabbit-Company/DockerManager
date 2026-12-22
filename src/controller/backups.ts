@@ -374,7 +374,7 @@ export class Backups {
 		if (chosen.length < available.length)
 			chosen[0] = { ...chosen[0]!, warning: `Partial backup: ${available.length - chosen.length} available item(s) were not selected.` };
 		const startedAt = new Date();
-		const set = `dockermanager/${plain(host?.name ?? "host")}-${stack.hostId}/${plain(stack.name)}/${stamp(startedAt)}-${randomToken(4).replace(/[^A-Za-z0-9]/g, "x")}`;
+		const set = `rabbithop/${plain(host?.name ?? "host")}-${stack.hostId}/${plain(stack.name)}/${stamp(startedAt)}-${randomToken(4).replace(/[^A-Za-z0-9]/g, "x")}`;
 		const backupId = await createBackup({
 			stackId: stack.id,
 			stackVersion: stack.deployedVersion,

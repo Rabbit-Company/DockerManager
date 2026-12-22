@@ -1,28 +1,28 @@
 #!/bin/sh
-# Installs or updates the DockerManager controller from a GitHub release.
+# Installs or updates the RabbitHop controller from a GitHub release.
 #
-#   curl -fsSL https://github.com/Rabbit-Company/DockerManager/releases/latest/download/install.sh | sudo sh
+#   curl -fsSL https://github.com/Rabbit-Company/RabbitHop/releases/latest/download/install.sh | sudo sh
 #
 # Settings, all optional:
 #   DOMAIN=https://docker.example.com   address browsers and agents use, asked for when missing
 #   VERSION=v0.1.0                      a release tag instead of the latest release
 #   TZ=Europe/Ljubljana                 time zone, taken from the system when missing
-#   sh -s -- --uninstall                removes the program and keeps the data in /var/lib/dockermanager
+#   sh -s -- --uninstall                removes the program and keeps the data in /var/lib/rabbithop
 set -eu
 
-REPO="${REPO:-Rabbit-Company/DockerManager}"
+REPO="${REPO:-Rabbit-Company/RabbitHop}"
 BASE_URL="${BASE_URL:-https://github.com/$REPO/releases}"
 ROOT="${DM_ROOT:-}"
-BIN="$ROOT/usr/local/bin/dockermanager-controller"
-SHARE="$ROOT/opt/dockermanager"
-CONF_DIR="$ROOT/etc/dockermanager"
+BIN="$ROOT/usr/local/bin/rabbithop-controller"
+SHARE="$ROOT/opt/rabbithop"
+CONF_DIR="$ROOT/etc/rabbithop"
 CONF="$CONF_DIR/controller.env"
-UNIT="$ROOT/etc/systemd/system/dockermanager-controller.service"
+UNIT="$ROOT/etc/systemd/system/rabbithop-controller.service"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
-[ "$(uname -s)" = Linux ] || fail "DockerManager runs on Linux."
+[ "$(uname -s)" = Linux ] || fail "RabbitHop runs on Linux."
 [ -n "$ROOT" ] || [ "$(id -u)" -eq 0 ] || fail "Run this as root, for example with sudo."
 command -v systemctl >/dev/null 2>&1 || fail "systemd is required."
 for tool in curl tar sha256sum; do
@@ -30,11 +30,11 @@ for tool in curl tar sha256sum; do
 done
 
 if [ "${1:-}" = "--uninstall" ]; then
-	systemctl disable --now dockermanager-controller >/dev/null 2>&1 || true
+	systemctl disable --now rabbithop-controller >/dev/null 2>&1 || true
 	rm -f "$UNIT" "$BIN"
 	rm -rf "$SHARE"
 	systemctl daemon-reload
-	say "DockerManager is removed. Settings in $CONF_DIR and data in /var/lib/dockermanager are kept. Delete them to start over."
+	say "RabbitHop is removed. Settings in $CONF_DIR and data in /var/lib/rabbithop are kept. Delete them to start over."
 	exit 0
 fi
 
@@ -53,13 +53,36 @@ fi
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM
-ARCHIVE="dockermanager-linux-$ARCH.tar.gz"
-say "Downloading DockerManager $TAG for $ARCH"
+ARCHIVE="rabbithop-linux-$ARCH.tar.gz"
+say "Downloading RabbitHop $TAG for $ARCH"
 curl -fsSL "$BASE_URL/download/$TAG/$ARCHIVE" -o "$WORK/$ARCHIVE" || fail "Could not download $ARCHIVE from release $TAG."
 curl -fsSL "$BASE_URL/download/$TAG/SHA256SUMS" -o "$WORK/SHA256SUMS" || fail "Could not download SHA256SUMS from release $TAG."
 (cd "$WORK" && grep "  $ARCHIVE\$" SHA256SUMS | sha256sum -c - >/dev/null 2>&1) || fail "The download does not match its checksum. Nothing was changed."
 mkdir "$WORK/files"
 tar -xzf "$WORK/$ARCHIVE" -C "$WORK/files"
+
+# Before RabbitHop the project was called DockerManager. Move such an install to the new names once.
+OLD_UNIT="$ROOT/etc/systemd/system/dockermanager-controller.service"
+if [ -f "$OLD_UNIT" ] || [ -f "$ROOT/etc/dockermanager/controller.env" ]; then
+	say "Moving the DockerManager install to RabbitHop"
+	systemctl disable --now dockermanager-controller >/dev/null 2>&1 || true
+	mkdir -p "$CONF_DIR"
+	if [ -f "$ROOT/etc/dockermanager/controller.env" ] && [ ! -f "$CONF" ]; then
+		sed 's#/var/lib/dockermanager#/var/lib/rabbithop#g; s#/opt/dockermanager#/opt/rabbithop#g' "$ROOT/etc/dockermanager/controller.env" >"$CONF"
+		chmod 600 "$CONF"
+		rm -f "$ROOT/etc/dockermanager/controller.env"
+		rmdir "$ROOT/etc/dockermanager" 2>/dev/null || true
+	fi
+	# The unit used DynamicUser, so systemd kept the data in /var/lib/private and linked it from /var/lib.
+	for dir in "$ROOT/var/lib/private" "$ROOT/var/lib"; do
+		if [ -d "$dir/dockermanager" ] && [ ! -L "$dir/dockermanager" ] && [ ! -e "$dir/rabbithop" ]; then
+			mv "$dir/dockermanager" "$dir/rabbithop"
+		fi
+	done
+	[ -L "$ROOT/var/lib/dockermanager" ] && rm -f "$ROOT/var/lib/dockermanager"
+	rm -f "$OLD_UNIT" "$ROOT/usr/local/bin/dockermanager-controller"
+	rm -rf "$ROOT/opt/dockermanager"
+fi
 
 UPDATE=no
 [ -f "$CONF" ] && UPDATE=yes
@@ -69,7 +92,7 @@ if [ "$UPDATE" = no ]; then
 	GUESS="http://$(hostname -I 2>/dev/null | awk '{print $1}'):3000"
 	[ "$GUESS" = "http://:3000" ] && GUESS="http://localhost:3000"
 	if [ -z "$ADDRESS" ] && (: </dev/tty) 2>/dev/null; then
-		printf '\nThe address browsers and agents will use to reach DockerManager.\n' >/dev/tty
+		printf '\nThe address browsers and agents will use to reach RabbitHop.\n' >/dev/tty
 		printf 'Use https://your.domain when a reverse proxy serves it, or keep the plain address.\n' >/dev/tty
 		printf 'Address [%s]: ' "$GUESS" >/dev/tty
 		read -r ADDRESS </dev/tty || ADDRESS=""
@@ -88,15 +111,15 @@ if [ "$UPDATE" = no ]; then
 fi
 
 mkdir -p "$(dirname "$BIN")" "$SHARE" "$CONF_DIR" "$(dirname "$UNIT")"
-systemctl stop dockermanager-controller >/dev/null 2>&1 || true
-install -m 755 "$WORK/files/dockermanager-controller" "$BIN.new" && mv "$BIN.new" "$BIN"
+systemctl stop rabbithop-controller >/dev/null 2>&1 || true
+install -m 755 "$WORK/files/rabbithop-controller" "$BIN.new" && mv "$BIN.new" "$BIN"
 install -m 755 "$WORK/files/agent-linux-x64" "$WORK/files/agent-linux-arm64" "$SHARE/"
-install -m 644 "$WORK/files/dockermanager-controller.service" "$UNIT"
+install -m 644 "$WORK/files/rabbithop-controller.service" "$UNIT"
 
 if [ "$UPDATE" = no ]; then
 	umask 077
 	cat >"$CONF" <<EOF
-# DockerManager controller settings. All options are listed in .env.example in the repository.
+# RabbitHop controller settings. All options are listed in .env.example in the repository.
 DOMAIN=$ADDRESS
 BIND_ADDRESS=$BIND
 TZ=$ZONE
@@ -107,16 +130,16 @@ EOF
 fi
 
 systemctl daemon-reload
-systemctl enable dockermanager-controller >/dev/null 2>&1
-systemctl restart dockermanager-controller
+systemctl enable rabbithop-controller >/dev/null 2>&1
+systemctl restart rabbithop-controller
 
 if [ "$UPDATE" = yes ]; then
-	say "DockerManager is updated to $TAG and running. Your settings in $CONF were kept."
+	say "RabbitHop is updated to $TAG and running. Your settings in $CONF were kept."
 	exit 0
 fi
 
 say ""
-say "DockerManager $TAG is running."
+say "RabbitHop $TAG is running."
 say ""
 say "  Open      $ADDRESS/setup"
 say "  Token     $SETUP_TOKEN"
@@ -126,4 +149,4 @@ if [ "$BIND" = 127.0.0.1 ]; then
 else
 	say "It listens on port 3000 of every interface. Put it behind HTTPS before using it over the internet."
 fi
-say "Settings: $CONF. Logs: journalctl -u dockermanager-controller"
+say "Settings: $CONF. Logs: journalctl -u rabbithop-controller"

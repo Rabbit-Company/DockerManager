@@ -33,6 +33,12 @@ import { alertRoutes } from "./routes/web/alerts.ts";
 import { FirewallManager } from "./firewall.ts";
 import { SystemUpdates } from "./system.ts";
 import { systemRoutes } from "./routes/web/system.ts";
+import { diskRoutes } from "./routes/web/disks.ts";
+import { DiskOperations } from "./disks.ts";
+import { shareRoutes } from "./routes/web/shares.ts";
+import { upsRoutes } from "./routes/web/ups.ts";
+import { fileRoutes } from "./routes/web/files.ts";
+import { ShareOperations } from "./shares.ts";
 import { firewallRoutes } from "./routes/web/firewall.ts";
 import { countFiring, pruneAlerts } from "./db/alerts.ts";
 import { listAllStacks } from "./db/stacks.ts";
@@ -42,6 +48,8 @@ import { assets, FAVICON } from "./ssr/assets.ts";
 import { errorPage } from "./ssr/pages/account.ts";
 import type { AppMiddleware, AppState } from "./types.ts";
 import { ScheduledRuns } from "./schedules.ts";
+import { SelfTests, sendSpindownOnHello } from "./self-tests.ts";
+import { UpsWatcher } from "./ups.ts";
 import { ReleaseCheck } from "./release.ts";
 import { displayScope } from "./display.ts";
 import { loadFilesystemSettings } from "./db/filesystems.ts";
@@ -140,6 +148,9 @@ export function createApp(
 	firewall: FirewallManager = new FirewallManager(hub),
 	system: SystemUpdates = new SystemUpdates(hub),
 	scheduledRuns: ScheduledRuns = new ScheduledRuns(hub, deployments),
+	disks: DiskOperations = new DiskOperations(hub),
+	shares: ShareOperations = new ShareOperations(hub),
+	ups: UpsWatcher = new UpsWatcher(hub),
 ): Web<AppState> {
 	firewall.onReverted = (hostId, detail) => void alerting.firewallReverted(hostId, detail).catch(() => {});
 	connectAlerts(alerting, deployments, backups, updates);
@@ -159,7 +170,9 @@ export function createApp(
 		}
 	});
 	app.use(sameOrigin());
-	app.use(bodyLimit<AppState>({ maxSize: "64kb", skip: (ctx) => ctx.req.method === "GET" || ctx.req.method === "HEAD" }));
+	/** File uploads stream through to the agent piece by piece and have their own limit. */
+	const isUpload = (ctx: { req: Request }) => /^\/hosts\/\d+\/shares\/\d+\/files\/upload$/.test(new URL(ctx.req.url).pathname);
+	app.use(bodyLimit<AppState>({ maxSize: "64kb", skip: (ctx) => ctx.req.method === "GET" || ctx.req.method === "HEAD" || isUpload(ctx) }));
 	const posts = (windowMs: number, max: number) =>
 		rateLimit<AppState>({
 			windowMs,
@@ -174,6 +187,21 @@ export function createApp(
 	app.use("/settings/password", posts(600_000, 10));
 	app.use("/settings/authenticator", posts(600_000, 10));
 	app.use("/api/agent/enroll", posts(600_000, 30));
+	/** Disk changes take an authenticator code, so guessing is slowed down like at sign in. */
+	const diskPosts = posts(600_000, 20);
+	app.use((ctx, next) => (/^\/hosts\/\d+\/disks\//.test(new URL(ctx.req.url).pathname) ? diskPosts(ctx, next) : next()));
+	/** Turning file sharing on takes a code too; shares change often, so the limit is wider. */
+	const sharePosts = posts(600_000, 60);
+	/** Uploading or deleting files one by one adds up quickly, so the file browser has a wider limit of its own. */
+	const filePosts = posts(600_000, 1000);
+	app.use((ctx, next) => {
+		const path = new URL(ctx.req.url).pathname;
+		if (/^\/hosts\/\d+\/shares\/\d+\/files\//.test(path)) return filePosts(ctx, next);
+		return /^\/hosts\/\d+\/shares(\/|$)/.test(path) ? sharePosts(ctx, next) : next();
+	});
+	/** Adding a UPS connects to the address given, so it is not a way to probe the network quickly. */
+	const upsPosts = posts(600_000, 30);
+	app.use((ctx, next) => (/^\/(ups(\/|$)|hosts\/\d+\/power$)/.test(new URL(ctx.req.url).pathname) ? upsPosts(ctx, next) : next()));
 
 	app.get("/health", () => Response.json({ ok: true, version: VERSION, agents: hub.onlineCount() }, { headers: { "Cache-Control": NO_STORE } }));
 	app.get("/favicon.svg", () => new Response(FAVICON, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } }));
@@ -190,7 +218,11 @@ export function createApp(
 	firewallRoutes(app, hub, firewall);
 	updateRoutes(app, hub, updates);
 	systemRoutes(app, hub, system);
-	hostRoutes(app, hub, updates, firewall, system);
+	diskRoutes(app, hub, disks);
+	shareRoutes(app, hub, shares);
+	upsRoutes(app, hub, ups);
+	fileRoutes(app, hub);
+	hostRoutes(app, hub, updates, firewall, system, shares, ups);
 
 	app.onNotFound((ctx) => {
 		if (wantsJson(ctx.req)) return ctx.json({ error: "not_found", message: "Unknown endpoint." }, 404);
@@ -221,7 +253,8 @@ if (import.meta.main) {
 	const alerting = new Alerting(hub, config.server.domain);
 	const scheduledRuns = new ScheduledRuns(hub, deployments);
 	setFiring(await countFiring());
-	const app = createApp(hub, deployments, updates, backups, alerting, undefined, undefined, scheduledRuns);
+	const upsWatcher = new UpsWatcher(hub);
+	const app = createApp(hub, deployments, updates, backups, alerting, undefined, undefined, scheduledRuns, undefined, undefined, upsWatcher);
 	server = await app.listen({
 		port: config.server.port,
 		hostname: config.server.hostname,
@@ -230,6 +263,11 @@ if (import.meta.main) {
 	if (await needsSetup()) setupToken();
 	const failed = (what: string) => (err: Error) => logger.error(`${what} failed: ${err.message}`);
 	scheduledRuns.start();
+	const selfTests = new SelfTests(hub);
+	selfTests.start();
+	sendSpindownOnHello(hub);
+	upsWatcher.start();
+	alerting.upsStatus = () => upsWatcher.list();
 	const releases = new ReleaseCheck();
 	releases.onNewer = (release) =>
 		void alerting.controllerRelease(release, VERSION).catch((err: Error) => logger.warn(`Alert for a new release failed: ${err.message}`));
@@ -267,6 +305,8 @@ if (import.meta.main) {
 	const shutdown = async (signal: string) => {
 		logger.info(`Received ${signal}, shutting down`);
 		for (const timer of timers) clearInterval(timer);
+		selfTests.stop();
+		upsWatcher.stop();
 		scheduledRuns.stop();
 		await store.flush().catch(() => {});
 		await (server as unknown as { stop(): Promise<void> }).stop();

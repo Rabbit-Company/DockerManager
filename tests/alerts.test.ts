@@ -1,3 +1,4 @@
+import { DEFAULT_NFS_VERSIONS } from "../src/shared/shares.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { channelValues, deliver, parseChannel, type Notice } from "../src/controller/alerts/channels.ts";
@@ -9,7 +10,7 @@ import { sql, timestamp } from "../src/controller/db/index.ts";
 import { createHost, enrollHost, getHost } from "../src/controller/db/hosts.ts";
 import { createStack } from "../src/controller/db/stacks.ts";
 import { Hub, type Socket } from "../src/controller/hub.ts";
-import type { ContainerSummary, MetricsSample, NvmeDrive, Snapshot, StorageReport, SystemReport } from "../src/shared/protocol.ts";
+import type { AtaDrive, ContainerSummary, MetricsSample, NvmeDrive, Snapshot, StorageReport, SystemReport } from "../src/shared/protocol.ts";
 import { FakeHttp, FakeSmtp } from "./fake-receivers.ts";
 
 const settings = new Map(RULES.map((r) => [r.id, defaultSetting(r.id)]));
@@ -59,6 +60,11 @@ describe("conditions", () => {
 		enrolledAt: null,
 		lastSeenAt: new Date(Date.now() - 600_000).toISOString(),
 		createdAt: "",
+		diskManagement: false,
+		fileSharing: false,
+		nfsVersions: [...DEFAULT_NFS_VERSIONS],
+		smartTests: false,
+		spindownMinutes: 0,
 	};
 	const base = {
 		hosts: [host],
@@ -209,6 +215,64 @@ describe("conditions", () => {
 		const unavailable = { ...storage, drives: [{ ...drive, error: "Install smartmontools on this host." }] };
 		expect(rules(conditions({ ...base, online: () => true, hub: { ...hub, storage: () => unavailable } }))).toContain("nvme_unavailable host:1");
 	});
+
+	test("alerts while an array rebuilds and when its last check found mismatches", () => {
+		const array = {
+			device: "/dev/md127",
+			name: "tank",
+			level: "raid5",
+			state: "clean",
+			raidDisks: 3,
+			degraded: 0,
+			syncAction: "idle",
+			members: ["sda1", "sdb1", "sdc1"],
+		};
+		const at = (arrays: StorageReport["arrays"]) => {
+			const storage: StorageReport = { takenAt: base.now, smartctl: "ok", drives: [], arrays };
+			return rules(conditions({ ...base, online: () => true, hub: { snapshot: () => null, latest: () => sample(), storage: () => storage } }));
+		};
+		expect(at([array])).toEqual([]);
+		expect(at([{ ...array, syncAction: "recover", secondsLeft: 3600 }])).toEqual(["raid_rebuilding raid:1:/dev/md127"]);
+		expect(at([{ ...array, syncAction: "check" }])).toEqual([]);
+		expect(at([{ ...array, lastCheck: { at: base.now, mismatches: 128 } }])).toEqual(["raid_check_mismatch raid:1:tank"]);
+		expect(at([{ ...array, lastCheck: { at: base.now, mismatches: 0 } }])).toEqual([]);
+	});
+
+	test("alerts on SATA sectors and wear, and leaves disks without SMART alone", () => {
+		const drive: AtaDrive = {
+			device: "/dev/sda",
+			model: "WDC WD40EFRX",
+			serial: "WD-1",
+			capacityBytes: 4_000_787_030_016,
+			kind: "hdd",
+			transport: "sata",
+			smart: "ok",
+			asleep: false,
+			passed: true,
+			temperatureC: 34,
+			powerOnHours: 1000,
+			reallocated: 8,
+			pending: 0,
+			uncorrectable: 0,
+			usedPercent: null,
+			error: null,
+		};
+		const report = (ata: AtaDrive[]): StorageReport => ({ takenAt: base.now, smartctl: "ok", drives: [], arrays: [], ata });
+		const run = (ata: AtaDrive[]) =>
+			conditions({ ...base, online: () => true, hub: { snapshot: () => null, latest: () => sample(), storage: () => report(ata) } });
+		expect(rules(run([drive]))).toEqual([]);
+		const failing = run([{ ...drive, pending: 2, uncorrectable: 1 }]);
+		expect(rules(failing)).toEqual(["nvme_health drive:1:WD-1"]);
+		expect(failing[0]?.detail).toBe("2 pending sectors, 1 uncorrectable sectors, 8 reallocated sectors");
+		expect(rules(run([{ ...drive, kind: "ssd", reallocated: 0, usedPercent: 92 }]))).toEqual(["nvme_wear drive:1:WD-1"]);
+		expect(rules(run([{ ...drive, smart: "unsupported", passed: null, pending: null }]))).toEqual([]);
+		expect(rules(run([{ ...drive, smart: "error", error: "Device open failed" }]))).toEqual(["nvme_unavailable host:1"]);
+		const failedTest = run([{ ...drive, reallocated: 0, selfTest: { last: { kind: "long", result: "failed", powerOnHours: 990 }, running: null } }]);
+		expect(rules(failedTest)).toEqual(["drive_selftest drive:1:WD-1"]);
+		expect(failedTest[0]?.title).toContain("failed its long self-test");
+		expect(failedTest[0]?.detail).toContain("at 990 power-on hours");
+		expect(rules(run([{ ...drive, reallocated: 0, selfTest: { last: { kind: "short", result: "aborted", powerOnHours: 1 }, running: null } }]))).toEqual([]);
+	});
 });
 
 describe("channels", () => {
@@ -234,7 +298,7 @@ describe("channels", () => {
 		const r = http.received.at(-1)!;
 		expect(r.path).toBe("/servers");
 		expect(r.headers).toMatchObject({
-			title: "[DockerManager] Alert: web-1 is offline",
+			title: "[RabbitHop] Alert: web-1 is offline",
 			priority: "urgent",
 			tags: "warning",
 			click: "https://ctl/hosts/1",
@@ -242,20 +306,20 @@ describe("channels", () => {
 		});
 		expect(r.body).toContain("Gone.");
 		await deliver({ kind: "ntfy", server: http.url, topic: "servers", token: "" }, { ...notice, kind: "resolved" });
-		expect(http.received.at(-1)!.headers).toMatchObject({ priority: "default", tags: "white_check_mark", title: "[DockerManager] Resolved: web-1 is offline" });
+		expect(http.received.at(-1)!.headers).toMatchObject({ priority: "default", tags: "white_check_mark", title: "[RabbitHop] Resolved: web-1 is offline" });
 	});
 
 	test("webhooks are signed with HMAC-SHA256 of the body", async () => {
 		await deliver({ kind: "webhook", url: `${http.url}/hook`, secret: "a-long-shared-secret" }, notice);
 		const r = http.received.at(-1)!;
-		expect(r.headers["x-dockermanager-signature"]).toBe(`sha256=${createHmac("sha256", "a-long-shared-secret").update(r.body).digest("hex")}`);
+		expect(r.headers["x-rabbithop-signature"]).toBe(`sha256=${createHmac("sha256", "a-long-shared-secret").update(r.body).digest("hex")}`);
 		expect(JSON.parse(r.body)).toMatchObject({ event: "alert.firing", alert: { rule: "host_offline", severity: "critical", host: "web-1" } });
 	});
 
 	test("Discord gets an embed, and refusals become errors", async () => {
 		await deliver({ kind: "discord", url: `${http.url}/api/webhooks/1/x` }, notice);
 		expect(JSON.parse(http.received.at(-1)!.body).embeds[0]).toMatchObject({
-			title: "[DockerManager] Alert: web-1 is offline",
+			title: "[RabbitHop] Alert: web-1 is offline",
 			color: 0xc2261d,
 			url: "https://ctl/hosts/1",
 		});
@@ -281,7 +345,7 @@ describe("channels", () => {
 		const m = smtp.messages.at(-1)!;
 		expect(m.from).toBe("alerts@example.com");
 		expect(m.to).toEqual(["me@example.com", "team@example.com"]);
-		expect(m.data).toContain("Subject: [DockerManager] Alert: web-1 is offline");
+		expect(m.data).toContain("Subject: [RabbitHop] Alert: web-1 is offline");
 		expect(m.data).toContain("https://ctl/hosts/1");
 	});
 
@@ -422,7 +486,7 @@ describe("the engine", () => {
 		});
 		const sent = http.received.slice(before);
 		expect(sent.map((r) => r.path)).toEqual(["/quiet"]);
-		expect(sent[0]!.headers.title).toBe("[DockerManager] Alert: engine-host: backup of shop failed");
+		expect(sent[0]!.headers.title).toBe("[RabbitHop] Alert: engine-host: backup of shop failed");
 		await alerting.backupFinished({ stack: { id: 9, name: "shop", hostId: 1 }, backupId: 5, ok: true, error: null });
 		expect(http.received.length).toBe(before + 1);
 	});

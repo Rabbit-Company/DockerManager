@@ -277,7 +277,7 @@ export function channelForm(form: {
 		<section class="panel stack" data-kind-fields="webhook">
 			<h2>Webhook</h2>
 			${text("url", "Address", { placeholder: "https://hooks.example.com/docker" })}
-			${text("secret", "Signing secret", { type: "password", help: keep || "Each request carries X-DockerManager-Signature: sha256=<HMAC of the body with this secret>." })}
+			${text("secret", "Signing secret", { type: "password", help: keep || "Each request carries X-RabbitHop-Signature: sha256=<HMAC of the body with this secret>." })}
 		</section>
 		<div class="actions"><button class="button primary" type="submit">${form.editing ? "Save" : "Add channel"}</button></div>
 	</form>`;

@@ -9,7 +9,7 @@ export interface AgentState {
 
 export function statePath(env: Record<string, string | undefined> = process.env): string {
 	if (env.AGENT_STATE) return env.AGENT_STATE;
-	return process.getuid?.() === 0 ? "/etc/dockermanager/agent.json" : "./data/agent.json";
+	return process.getuid?.() === 0 ? "/etc/rabbithop/agent.json" : "./data/agent.json";
 }
 
 export function readState(path = statePath()): AgentState | null {

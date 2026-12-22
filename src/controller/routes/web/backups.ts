@@ -50,7 +50,7 @@ import {
 import type { AppContext, AppState } from "../../types.ts";
 import { flash, intParam, popFlash, requireAuth, treeHosts } from "./common.ts";
 
-interface KeyFlash extends Flash {
+export interface KeyFlash extends Flash {
 	recoveryKey?: string;
 	test?: { ok: boolean; text: string };
 }

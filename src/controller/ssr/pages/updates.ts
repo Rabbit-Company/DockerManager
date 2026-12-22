@@ -7,7 +7,7 @@ import { html, type SafeHtml } from "../html.ts";
 import { systemUpdatesGroup, type SystemRow } from "./system.ts";
 import type { InstallKind, Release } from "../../release.ts";
 
-const INSTALL_URL = "https://github.com/Rabbit-Company/DockerManager/releases/latest/download/install.sh";
+const INSTALL_URL = "https://github.com/Rabbit-Company/RabbitHop/releases/latest/download/install.sh";
 
 /** The commands that update this controller, for how it was installed. */
 export function updateCommands(kind: InstallKind, tag: string): string {
@@ -18,9 +18,9 @@ export function updateCommands(kind: InstallKind, tag: string): string {
 
 function controllerGroup(input: { release: Release; current: string; kind: InstallKind }): SafeHtml {
 	const { release } = input;
-	const backup = input.kind === "docker" ? "the data volume" : input.kind === "script" ? "/var/lib/dockermanager" : "the data folder";
+	const backup = input.kind === "docker" ? "the data volume" : input.kind === "script" ? "/var/lib/rabbithop" : "the data folder";
 	return html`<section class="panel stack">
-		<h2>DockerManager ${release.version} is available</h2>
+		<h2>RabbitHop ${release.version} is available</h2>
 		<p class="muted">
 			This controller runs ${input.current}.
 			${release.publishedAt ? html`The release came out <span title="${dateTime(release.publishedAt)}">${ago(release.publishedAt)}</span>.` : ""} Read
@@ -167,7 +167,7 @@ export function updatesPage(input: {
 	lastRun: string | null;
 	checking: boolean;
 	nextRun: string | null;
-	/** A DockerManager release newer than this controller. */
+	/** A RabbitHop release newer than this controller. */
 	controller?: { release: Release; current: string; kind: InstallKind } | null;
 }): SafeHtml {
 	const others = (input.system ?? []).length > 0 || Boolean(input.controller);

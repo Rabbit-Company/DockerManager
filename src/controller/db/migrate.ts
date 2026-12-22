@@ -14,6 +14,12 @@ import postgresMoveKeepSource from "./migrations/postgres/0011_move_keep_source.
 import postgresStackSchedules from "./migrations/postgres/0012_stack_schedules.sql" with { type: "text" };
 import postgresUserPreferences from "./migrations/postgres/0013_user_preferences.sql" with { type: "text" };
 import postgresHostFilesystems from "./migrations/postgres/0014_host_filesystems.sql" with { type: "text" };
+import postgresDiskManagement from "./migrations/postgres/0015_disk_management.sql" with { type: "text" };
+import postgresFileSharing from "./migrations/postgres/0016_file_sharing.sql" with { type: "text" };
+import postgresNfsVersions from "./migrations/postgres/0017_nfs_versions.sql" with { type: "text" };
+import postgresNfsInsecure from "./migrations/postgres/0018_nfs_insecure.sql" with { type: "text" };
+import postgresNasFeatures from "./migrations/postgres/0019_nas_features.sql" with { type: "text" };
+import postgresUpsHistory from "./migrations/postgres/0020_ups_history.sql" with { type: "text" };
 import sqliteInit from "./migrations/sqlite/0001_init.sql" with { type: "text" };
 import sqliteMetrics from "./migrations/sqlite/0002_metrics.sql" with { type: "text" };
 import sqliteStacks from "./migrations/sqlite/0003_stacks.sql" with { type: "text" };
@@ -28,6 +34,12 @@ import sqliteMoveKeepSource from "./migrations/sqlite/0011_move_keep_source.sql"
 import sqliteStackSchedules from "./migrations/sqlite/0012_stack_schedules.sql" with { type: "text" };
 import sqliteUserPreferences from "./migrations/sqlite/0013_user_preferences.sql" with { type: "text" };
 import sqliteHostFilesystems from "./migrations/sqlite/0014_host_filesystems.sql" with { type: "text" };
+import sqliteDiskManagement from "./migrations/sqlite/0015_disk_management.sql" with { type: "text" };
+import sqliteFileSharing from "./migrations/sqlite/0016_file_sharing.sql" with { type: "text" };
+import sqliteNfsVersions from "./migrations/sqlite/0017_nfs_versions.sql" with { type: "text" };
+import sqliteNfsInsecure from "./migrations/sqlite/0018_nfs_insecure.sql" with { type: "text" };
+import sqliteNasFeatures from "./migrations/sqlite/0019_nas_features.sql" with { type: "text" };
+import sqliteUpsHistory from "./migrations/sqlite/0020_ups_history.sql" with { type: "text" };
 
 export interface Migration {
 	name: string;
@@ -57,6 +69,12 @@ export function migrations(): Migration[] {
 		{ name: "0012_stack_schedules", statements: statements(isPostgres ? postgresStackSchedules : sqliteStackSchedules) },
 		{ name: "0013_user_preferences", statements: statements(isPostgres ? postgresUserPreferences : sqliteUserPreferences) },
 		{ name: "0014_host_filesystems", statements: statements(isPostgres ? postgresHostFilesystems : sqliteHostFilesystems) },
+		{ name: "0015_disk_management", statements: statements(isPostgres ? postgresDiskManagement : sqliteDiskManagement) },
+		{ name: "0016_file_sharing", statements: statements(isPostgres ? postgresFileSharing : sqliteFileSharing) },
+		{ name: "0017_nfs_versions", statements: statements(isPostgres ? postgresNfsVersions : sqliteNfsVersions) },
+		{ name: "0018_nfs_insecure", statements: statements(isPostgres ? postgresNfsInsecure : sqliteNfsInsecure) },
+		{ name: "0019_nas_features", statements: statements(isPostgres ? postgresNasFeatures : sqliteNasFeatures) },
+		{ name: "0020_ups_history", statements: statements(isPostgres ? postgresUpsHistory : sqliteUpsHistory) },
 	];
 }
 

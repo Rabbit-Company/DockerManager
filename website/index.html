@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>RabbitHop: one web interface for every Docker host</title>
+		<meta
+			name="description"
+			content="Manage Docker and Podman hosts from one web interface: monitoring, compose stacks, image updates, encrypted backups, transfers, alerts and firewall. Open source and self-hosted."
+		/>
+		<meta property="og:type" content="website" />
+		<meta property="og:title" content="RabbitHop: one web interface for every Docker host" />
+		<meta
+			property="og:description"
+			content="Install the agent on each server or VM, and the controller shows all hosts, compose projects and containers in one place, live."
+		/>
+		<meta name="theme-color" content="#2563eb" />
+		<link rel="icon" href="logo.svg" type="image/svg+xml" />
+		<link rel="stylesheet" href="style.css" />
+	</head>
+	<body>
+		<a class="skip" href="#main">Skip to content</a>
+
+		<header class="wrap site-header">
+			<a class="brand" href="./"><img src="logo.svg" alt="" width="32" height="32" />RabbitHop</a>
+			<nav class="site-nav" aria-label="Main">
+				<a class="link" href="#how">How it works</a>
+				<a class="link" href="#features">Features</a>
+				<a class="link" href="#install">Install</a>
+				<a class="btn btn-ghost" href="https://github.com/Rabbit-Company/RabbitHop">GitHub</a>
+			</nav>
+		</header>
+
+		<main id="main">
+			<div class="wrap hero">
+				<div>
+					<p class="eyebrow">Open source and self-hosted</p>
+					<h1>One web interface for every Docker host you run</h1>
+					<p class="lead">
+						Install the agent on each server or VM, and the controller shows all hosts, compose projects and containers in one place, live. It works with Docker
+						and Podman.
+					</p>
+					<div class="cmd">
+						<code id="install-cmd">curl -fsSL https://github.com/Rabbit-Company/RabbitHop/releases/latest/download/install.sh | sudo sh</code>
+						<button class="copy" type="button" data-copy="install-cmd">Copy</button>
+					</div>
+					<p class="hint">Run it on the Linux server that should host the controller. No Bun or Docker is needed.</p>
+					<div class="hero-actions">
+						<a class="btn btn-primary" href="#install">Install guide</a>
+						<a class="btn btn-ghost" href="https://github.com/Rabbit-Company/RabbitHop#readme">Documentation</a>
+					</div>
+				</div>
+
+				<figure class="diagram">
+					<svg viewBox="34 6 452 384" role="img" aria-labelledby="diagram-title diagram-desc">
+						<title id="diagram-title">How RabbitHop connects</title>
+						<desc id="diagram-desc">
+							Your browser talks to the controller. An agent on each host opens an outbound WebSocket to the controller and talks to Docker or Podman on that
+							host.
+						</desc>
+						<defs>
+							<marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+								<path class="d-head" d="M0 0L10 5L0 10z" />
+							</marker>
+							<marker id="head-hop" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+								<path class="d-head-hop" d="M0 0L10 5L0 10z" />
+							</marker>
+							<symbol id="box" viewBox="0 0 32 32">
+								<rect width="32" height="32" rx="7" fill="#2563eb" />
+								<g transform="translate(16 16.4) scale(1.28) translate(-16 -21.2)">
+									<path
+										d="M16.4 14.01L22.03 17.26C22.28 17.4 22.43 17.66 22.43 17.95L22.43 24.45C22.43 24.74 22.28 25 22.03 25.14L16.4 28.39C16.15 28.54 15.85 28.54 15.6 28.39L9.97 25.14C9.72 25 9.57 24.74 9.57 24.45L9.57 17.95C9.57 17.66 9.72 17.4 9.97 17.26L15.6 14.01C15.85 13.86 16.15 13.86 16.4 14.01Z"
+										fill="#fff"
+									/>
+									<path
+										d="M16 21.2L22.32 17.55C22.39 17.67 22.43 17.81 22.43 17.95L22.43 24.45C22.43 24.74 22.28 25 22.03 25.14L16.4 28.39C16.15 28.54 15.85 28.54 15.6 28.39L9.97 25.14C9.72 25 9.57 24.74 9.57 24.45L9.57 17.95C9.57 17.81 9.61 17.67 9.68 17.55Z"
+										fill="#e0e9fc"
+									/>
+									<path
+										d="M16 21.2L22.32 17.55C22.39 17.67 22.43 17.81 22.43 17.95L22.43 24.45C22.43 24.74 22.28 25 22.03 25.14L16.4 28.39C16.28 28.46 16.14 28.5 16 28.5Z"
+										fill="#bbcef9"
+									/>
+									<path d="M14.07 22.12L11.73 20.77L11.73 23.67L14.07 25.02Z" fill="#2563eb" stroke="#2563eb" stroke-width=".5" stroke-linejoin="round" />
+									<path d="M17.93 22.12L20.27 20.77L20.27 23.67L17.93 25.02Z" fill="#2563eb" stroke="#2563eb" stroke-width=".5" stroke-linejoin="round" />
+								</g>
+							</symbol>
+						</defs>
+
+						<!-- Browser -->
+						<rect class="d-card" x="208" y="12" width="104" height="62" rx="10" />
+						<circle class="d-dot" cx="222" cy="24" r="2.4" />
+						<circle class="d-dot" cx="231" cy="24" r="2.4" />
+						<circle class="d-dot" cx="240" cy="24" r="2.4" />
+						<rect class="d-dim" x="220" y="36" width="80" height="6" rx="3" />
+						<rect class="d-dim" x="220" y="48" width="52" height="6" rx="3" />
+						<text class="d-title" x="326" y="40">Browser</text>
+						<text class="d-sub" x="326" y="59">HTTPS</text>
+						<path class="d-line" d="M260 80V110" marker-end="url(#head)" />
+
+						<!-- Controller -->
+						<image href="logo.svg" x="222" y="116" width="76" height="76" />
+						<text class="d-title" x="312" y="149">Controller</text>
+						<text class="d-sub" x="312" y="168">web UI, API, database</text>
+
+						<!-- Agents connect out to the controller -->
+						<path class="d-hop" d="M96 284C96 236 206 252 238 202" marker-end="url(#head-hop)" />
+						<path class="d-hop" d="M260 284V203" marker-end="url(#head-hop)" />
+						<path class="d-hop" d="M424 284C424 236 314 252 282 202" marker-end="url(#head-hop)" />
+
+						<!-- Hosts -->
+						<use href="#box" x="70" y="290" width="52" height="52" />
+						<use href="#box" x="234" y="290" width="52" height="52" />
+						<use href="#box" x="398" y="290" width="52" height="52" />
+						<text class="d-title" x="96" y="364" text-anchor="middle">Host 1</text>
+						<text class="d-sub" x="96" y="382" text-anchor="middle">agent + Docker</text>
+						<text class="d-title" x="260" y="364" text-anchor="middle">Host 2</text>
+						<text class="d-sub" x="260" y="382" text-anchor="middle">agent + Podman</text>
+						<text class="d-title" x="424" y="364" text-anchor="middle">Host 3</text>
+						<text class="d-sub" x="424" y="382" text-anchor="middle">agent + Docker</text>
+					</svg>
+					<figcaption>Dotted lines are outbound WebSocket connections. Agents connect to the controller, never the other way round.</figcaption>
+				</figure>
+			</div>
+
+			<section id="how" class="band">
+				<div class="wrap">
+					<h2>How it works</h2>
+					<p class="section-lead">
+						One controller, and a small agent on every host. The agents hop out to the controller, so nothing has to listen on your servers.
+					</p>
+					<ul class="how">
+						<li>
+							<h3>Agents connect out</h3>
+							<p>Each agent opens an outbound WebSocket to the controller. Hosts behind NAT work, and no agent port is opened.</p>
+						</li>
+						<li>
+							<h3>The controller keeps the overview</h3>
+							<p>It serves the web interface and keeps the accounts, the hosts, the stacks and the audit log.</p>
+						</li>
+						<li>
+							<h3>Hosts keep what is theirs</h3>
+							<p>Agents keep their own credentials, the stack folders and the firewall rules of their host.</p>
+						</li>
+					</ul>
+				</div>
+			</section>
+
+			<section id="features">
+				<div class="wrap">
+					<h2>What you can do with it</h2>
+					<p class="section-lead">From a live view of every container to encrypted backups and a firewall that cannot lock you out.</p>
+					<div class="features">
+						<article class="card">
+							<div class="card-head">
+								<span class="icon" aria-hidden="true"
+									><svg viewBox="0 0 20 20"><path d="M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.01M6 13.5h.01" /></svg
+								></span>
+								<h3>Hosts and containers</h3>
+							</div>
+							<ul>
+								<li>Every host, compose project and container in one tree, with live state on every page</li>
+								<li>Start, stop, restart and remove containers, and follow their logs live</li>
+								<li>Open a shell in a running container from the browser</li>
+								<li>List and install operating system updates and reboot hosts</li>
+							</ul>
+						</article>
+
+						<article class="card">
+							<div class="card-head">
+								<span class="icon" aria-hidden="true"
+									><svg viewBox="0 0 20 20"><path d="M3 17h14M4 13l4-4 3 3 5-7" /></svg
+								></span>
+								<h3>Monitoring</h3>
+							</div>
+							<ul>
+								<li>CPU, memory, load, network, disk I/O and filesystems, sampled every 10 seconds</li>
+								<li>History charts from 1 hour to 1 year, with zoom and pan</li>
+								<li>Zoom into a container's chart to see its logs from the same window</li>
+								<li>An estimate of when each filesystem fills up</li>
+							</ul>
+						</article>
+
+						<article class="card">
+							<div class="card-head">
+								<span class="icon" aria-hidden="true"
+									><svg viewBox="0 0 20 20"><path d="M10 3l7 3.5-7 3.5-7-3.5zM3 10l7 3.5 7-3.5M3 13.5l7 3.5 7-3.5" /></svg
+								></span>
+								<h3>Compose stacks</h3>
+							</div>
+							<ul>
+								<li>Write the compose file and .env in the browser, with checks while you type</li>
+								<li>Every save is a version with a diff, and any old version can be restored</li>
+								<li>Deploys wait for healthchecks and fail when a container is unhealthy</li>
+								<li>Run a service on a cron schedule, for backup and sync jobs</li>
+							</ul>
+						</article>
+
+						<article class="card">
+							<div class="card-head">
+								<span class="icon" aria-hidden="true"
+									><svg viewBox="0 0 20 20"><path d="M16 10a6 6 0 1 1-1.8-4.3M16.5 3v3.5H13" /></svg
+								></span>
+								<h3>Image updates</h3>
+							</div>
+							<ul>
+								<li>Finds new builds of <code>:latest</code> and newer versions of pinned tags</li>
+								<li>Checks without using Docker Hub's pull limit</li>
+								<li>Changes only the image line of the compose file, so comments and formatting stay</li>
+								<li>Rolls back on its own when the new version does not become healthy</li>
+							</ul>
+						</article>
+
+						<article class="card">
+							<div class="card-head">
+								<span class="icon" aria-hidden="true"
+									><svg viewBox="0 0 20 20"><path d="M3 4.5h14v3.5H3zM4.5 8v8h11V8M8 11.5h4" /></svg
+								></span>
+								<h3>Backups and transfers</h3>
+							</div>
+							<ul>
+								<li>Volumes, folders, stack files, live SQLite snapshots and PostgreSQL, MariaDB, MySQL and MongoDB dumps</li>
+								<li>Encrypted on the host before upload, to S3 compatible storage, a local folder, SMB or NFS</li>
+								<li>A recovery key that decrypts backups without the controller</li>
+								<li>Move a stack to another host in one step, with its volumes and its backup plan</li>
+							</ul>
+						</article>
+
+						<article class="card">
+							<div class="card-head">
+								<span class="icon" aria-hidden="true"
+									><svg viewBox="0 0 20 20">
+										<path d="M4 6c0-1.7 2.7-3 6-3s6 1.3 6 3-2.7 3-6 3-6-1.3-6-3zM4 6v8c0 1.7 2.7 3 6 3s6-1.3 6-3V6M4 10c0 1.7 2.7 3 6 3s6-1.3 6-3" /></svg
+								></span>
+								<h3>Storage and shares</h3>
+							</div>
+							<ul>
+								<li>SMART health of NVMe, SATA and SAS drives, and Linux software RAID state</li>
+								<li>Create RAID 0, 1, 5, 6 and 10 arrays from free disks, and replace disks</li>
+								<li>Share folders over SMB and NFS, with Time Machine backups and a recycle bin</li>
+								<li>UPS support over the network, so each host shuts down cleanly at its battery limits</li>
+							</ul>
+						</article>
+
+						<article class="card">
+							<div class="card-head">
+								<span class="icon" aria-hidden="true"
+									><svg viewBox="0 0 20 20"><path d="M10 2.5l6 2.5v4.5c0 3.8-2.5 6.6-6 8-3.5-1.4-6-4.2-6-8V5z" /></svg
+								></span>
+								<h3>Firewall</h3>
+							</div>
+							<ul>
+								<li>Rules for the host and for published container ports, written one per line</li>
+								<li>A preview of what every port gets before anything is applied</li>
+								<li>Changes undo themselves after 90 seconds unless you keep them</li>
+								<li>Its own nftables table, which works next to Docker, Podman, ufw and firewalld</li>
+							</ul>
+						</article>
+
+						<article class="card">
+							<div class="card-head">
+								<span class="icon" aria-hidden="true"
+									><svg viewBox="0 0 20 20"><path d="M5.5 14V9a4.5 4.5 0 0 1 9 0v5l1.5 1.5h-12zM8.5 17.5h3" /></svg
+								></span>
+								<h3>Alerts</h3>
+							</div>
+							<ul>
+								<li>Offline hosts, high CPU or memory, full filesystems, failing drives, unhealthy containers and failed backups</li>
+								<li>Sent to ntfy, Discord, email or a signed webhook</li>
+								<li>CPU, memory and container alerts link to the charts and logs from when the trouble started</li>
+							</ul>
+						</article>
+
+						<article class="card">
+							<div class="card-head">
+								<span class="icon" aria-hidden="true"
+									><svg viewBox="0 0 20 20"><path d="M5 9h10v8H5zM7 9V6.5a3 3 0 0 1 6 0V9" /></svg
+								></span>
+								<h3>Security</h3>
+							</div>
+							<ul>
+								<li>Mandatory authenticator codes and an audit log of every action</li>
+								<li>Agents connect out, so no port is opened on the hosts</li>
+								<li>Secrets and .env files encrypted at rest</li>
+								<li>Environment variable values are never sent to the controller, only their names</li>
+							</ul>
+						</article>
+					</div>
+				</div>
+			</section>
+
+			<section id="install" class="band">
+				<div class="wrap">
+					<h2>Install in three steps</h2>
+					<p class="section-lead">The controller and the agents are single Linux executables for x86_64 and ARM64, installed as systemd services.</p>
+
+					<div class="cmd wide-cmd">
+						<code id="install-cmd-2">curl -fsSL https://github.com/Rabbit-Company/RabbitHop/releases/latest/download/install.sh | sudo sh</code>
+						<button class="copy" type="button" data-copy="install-cmd-2">Copy</button>
+					</div>
+
+					<ol class="steps">
+						<li class="step">
+							<h3>Install the controller</h3>
+							<p>
+								Run the command above on the server that should host the controller. The script picks the right build, checks the download against its checksum
+								and asks for the address browsers and agents will use.
+							</p>
+						</li>
+						<li class="step">
+							<h3>Finish setup in the browser</h3>
+							<p>The script prints a link and a setup token. Choose a username and password, and scan the code with an authenticator app.</p>
+						</li>
+						<li class="step">
+							<h3>Add your hosts</h3>
+							<p>
+								Click Add host, give it a name and run the command shown on that server as root. The page switches to the host as soon as its agent connects.
+							</p>
+						</li>
+					</ol>
+
+					<div class="more">
+						<div>
+							<h3>What you need</h3>
+							<ul>
+								<li>Hosts running Linux with systemd and Docker or Podman</li>
+								<li>One address for the controller that both browsers and agents can reach, ideally HTTPS behind a reverse proxy</li>
+								<li>For the firewall, the <code>nft</code> tool. For drive health, <code>smartctl</code></li>
+							</ul>
+						</div>
+						<div>
+							<h3>Other ways to run it</h3>
+							<p>
+								The controller also runs <a href="https://github.com/Rabbit-Company/RabbitHop#with-docker">with Docker Compose</a> or
+								<a href="https://github.com/Rabbit-Company/RabbitHop#from-source">from source</a> with Bun.
+							</p>
+							<p>
+								Upgrading, backups, the firewall and everything else is covered in the
+								<a href="https://github.com/Rabbit-Company/RabbitHop#readme">documentation</a>.
+							</p>
+						</div>
+					</div>
+				</div>
+			</section>
+		</main>
+
+		<footer class="site-footer">
+			<div class="wrap">
+				<p>RabbitHop is open source under the EUPL-1.2 license. Made by Rabbit Company.</p>
+				<nav aria-label="Footer">
+					<a href="https://github.com/Rabbit-Company/RabbitHop">GitHub</a>
+					<a href="https://github.com/Rabbit-Company/RabbitHop/releases">Releases</a>
+					<a href="https://github.com/Rabbit-Company/RabbitHop#readme">Documentation</a>
+				</nav>
+			</div>
+		</footer>
+
+		<script>
+			// Copy buttons: copy the command next to the button and say so for a moment.
+			for (const button of document.querySelectorAll("button[data-copy]")) {
+				button.addEventListener("click", async () => {
+					const source = document.getElementById(button.dataset.copy);
+					if (!source) return;
+					try {
+						await navigator.clipboard.writeText(source.textContent.trim());
+						button.textContent = "Copied";
+					} catch {
+						// No clipboard access (an old browser, or the page was opened as a file): select the text instead.
+						const range = document.createRange();
+						range.selectNodeContents(source);
+						const selection = window.getSelection();
+						selection.removeAllRanges();
+						selection.addRange(range);
+						button.textContent = "Selected";
+					}
+					setTimeout(() => (button.textContent = "Copy"), 2000);
+				});
+			}
+		</script>
+	</body>
+</html>

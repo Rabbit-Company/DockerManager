@@ -12,6 +12,7 @@ import {
 	type SystemReport,
 } from "../shared/protocol.ts";
 import { randomToken } from "./lib/crypto.ts";
+import type { PowerState } from "../shared/ups.ts";
 
 export interface Socket {
 	send(data: string): unknown;
@@ -35,6 +36,7 @@ interface AgentLink {
 	disk: DiskUsage | null;
 	storage: StorageReport | null;
 	system: SystemReport | null;
+	ups: PowerState | null;
 	connectedAt: number;
 	lastMessageAt: number;
 }
@@ -126,6 +128,7 @@ export class Hub {
 	private readonly agents = new Map<number, AgentLink>();
 	private readonly pending = new Map<number, Pending>();
 	private readonly streams = new Map<string, OpenStream>();
+	private readonly helloListeners = new Set<(hostId: number) => void>();
 	private nextId = 1;
 
 	constructor(
@@ -138,6 +141,17 @@ export class Hub {
 
 	publish(topic: string, data: string): void {
 		this.hooks.publish(topic, data);
+	}
+
+	/** Calls back each time an agent says hello, such as to send it settings it keeps only in memory. */
+	onHello(listener: (hostId: number) => void): () => void {
+		this.helloListeners.add(listener);
+		return () => this.helloListeners.delete(listener);
+	}
+
+	/** What an online host's agent sees of the UPS that powers it, or null when it watches none. */
+	ups(hostId: number): PowerState | null {
+		return this.agents.get(hostId)?.ups ?? null;
 	}
 
 	isOnline(hostId: number): boolean {
@@ -193,6 +207,7 @@ export class Hub {
 			disk: previous?.disk ?? null,
 			storage: previous?.storage ?? null,
 			system: previous?.system ?? null,
+			ups: previous?.ups ?? null,
 			connectedAt: now,
 			lastMessageAt: now,
 		});
@@ -253,6 +268,13 @@ export class Hub {
 				link.facts = message.facts;
 				void this.hooks.saveFacts(hostId, message.facts).catch((err: Error) => this.hooks.warn(`Saving facts failed: ${err.message}`));
 				this.changed(hostId);
+				for (const listener of this.helloListeners) {
+					try {
+						listener(hostId);
+					} catch (err) {
+						this.hooks.warn(`A hello listener failed: ${(err as Error).message}`);
+					}
+				}
 				return;
 			case "snapshot": {
 				link.snapshot = message.snapshot;
@@ -286,6 +308,10 @@ export class Hub {
 				return;
 			case "system":
 				link.system = message.system;
+				this.changed(hostId);
+				return;
+			case "ups":
+				link.ups = message.ups;
 				this.changed(hostId);
 				return;
 			case "firewall":
@@ -355,12 +381,9 @@ export class Hub {
 	}
 
 	/** Starts a job on a host whose output streams back, such as a backup or a restore. */
-	async runJob<M extends "backup.run" | "backup.restore" | "backup.verify" | "system.upgrade">(
-		hostId: number,
-		method: M,
-		params: Omit<Methods[M]["params"], "stream">,
-		sink: StreamSink,
-	): Promise<void> {
+	async runJob<
+		M extends "backup.run" | "backup.restore" | "backup.verify" | "system.upgrade" | "disks.create" | "disks.delete" | "disks.member" | "disks.import",
+	>(hostId: number, method: M, params: Omit<Methods[M]["params"], "stream">, sink: StreamSink): Promise<void> {
 		const stream = randomToken(12);
 		this.streams.set(stream, { hostId, sink });
 		try {

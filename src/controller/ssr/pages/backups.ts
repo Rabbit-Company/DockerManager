@@ -221,7 +221,7 @@ export function destinationPage(input: {
 							<pre class="mono" id="recovery-key">${input.recoveryKey}</pre>
 							<button class="button small" type="button" data-copy="recovery-key">Copy</button>
 						</div>
-						<p class="muted small">dockermanager-agent decrypt --key KEY file.tar.gz.dmbak | tar -xz</p>
+						<p class="muted small">rabbithop-agent decrypt --key KEY file.tar.gz.dmbak | tar -xz</p>
 					</section>`
 				: ""
 		}
@@ -589,13 +589,13 @@ export function movePage(input: {
 			}
 			<h2>How it works</h2>
 			<p>
-				DockerManager checks the target and that both hosts can reach the destination, stops the source stack, makes a fresh encrypted backup, restores it on
-				the target, then starts the target and checks its health.
+				RabbitHop checks the target and that both hosts can reach the destination, stops the source stack, makes a fresh encrypted backup, restores it on the
+				target, then starts the target and checks its health.
 			</p>
 			<p class="muted">
-				After the target starts, DockerManager removes the stopped source containers, or keeps them stopped if you choose so below. Their volumes and stack
-				files always stay, and the backup plan moves to the new host. If a step fails, it stops any target containers and restarts the source. The backup
-				remains available for recovery.
+				After the target starts, RabbitHop removes the stopped source containers, or keeps them stopped if you choose so below. Their volumes and stack files
+				always stay, and the backup plan moves to the new host. If a step fails, it stops any target containers and restarts the source. The backup remains
+				available for recovery.
 			</p>
 			<p class="muted">
 				Named volumes include database files. The source containers are stopped before they are copied. Database dumps are not needed for this transfer.

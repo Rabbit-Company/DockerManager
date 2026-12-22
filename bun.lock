@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "dockermanager",
+      "name": "rabbithop",
       "dependencies": {
         "@codemirror/commands": "^6.11.2",
         "@codemirror/lang-yaml": "^6.1.4",

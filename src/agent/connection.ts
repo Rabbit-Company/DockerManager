@@ -10,7 +10,15 @@ import {
 	type StorageReport,
 	type SystemReport,
 } from "../shared/protocol.ts";
-import type { SystemPackages } from "./system.ts";
+import type { Spindown } from "./spindown.ts";
+import type { UpsMonitor } from "./ups.ts";
+import type { FileBrowser } from "./files.ts";
+import { powerConfigOf, type PowerState } from "../shared/ups.ts";
+import { execCommand, type SystemPackages } from "./system.ts";
+import type { RaidManager } from "./raid.ts";
+import type { ShareManager } from "./shares.ts";
+import { sharesConfig } from "../shared/shares.ts";
+import { createParams, importParams, memberParams } from "../shared/raid.ts";
 import { openExecConsole, type ConsoleHandle } from "./console.ts";
 import { selfUpdate, type SelfUpdateInput } from "./self-update.ts";
 import { consoleSize, logWindow } from "../shared/protocol.ts";
@@ -134,7 +142,27 @@ export class AgentSession {
 		private readonly listeners: () => Promise<Listener[]> = () => readListeners(),
 		private readonly lastStorage: () => StorageReport | null = () => null,
 		private readonly system: SystemPackages | null = null,
+		private readonly raid: RaidManager | null = null,
+		private readonly refreshStorage: () => void = () => {},
+		private readonly shares: ShareManager | null = null,
+		private readonly spindown: Spindown | null = null,
+		private readonly ups: UpsMonitor | null = null,
+		private readonly files: FileBrowser | null = null,
 	) {}
+
+	private requireFiles(): FileBrowser {
+		if (!this.files) throw new Error("This agent does not browse files.");
+		return this.files;
+	}
+
+	offerUps(ups: PowerState | null): void {
+		if (this.ready) this.send({ type: "ups", ups });
+	}
+
+	private requireShares(): ShareManager {
+		if (!this.shares) throw new Error("This agent does not manage shares.");
+		return this.shares;
+	}
 
 	/** Tells the controller when the firewall changed on its own, such as a revert. */
 	firewallEvent(event: "reverted" | "restored" | "error", detail: string): void {
@@ -173,7 +201,7 @@ export class AgentSession {
 	run(): Promise<void> {
 		return new Promise((resolve) => {
 			const ws = new WebSocket(agentSocketUrl(this.state.controller, this.state.hostId), {
-				headers: { Authorization: `Bearer ${this.state.hostId}.${this.state.secret}`, "User-Agent": `dockermanager-agent/${VERSION}` },
+				headers: { Authorization: `Bearer ${this.state.hostId}.${this.state.secret}`, "User-Agent": `rabbithop-agent/${VERSION}` },
 			} as unknown as string[]);
 			this.ws = ws;
 			ws.addEventListener("open", () => void this.opened());
@@ -207,6 +235,7 @@ export class AgentSession {
 			const storage = this.lastStorage();
 			if (storage) this.send({ type: "storage", storage });
 			if (this.system?.last) this.send({ type: "system", system: this.system.last });
+			if (this.ups) this.send({ type: "ups", ups: this.ups.last });
 			this.ready = true;
 		} catch (err) {
 			this.log.error(`Could not read the container runtime: ${(err as Error).message}`);
@@ -453,6 +482,121 @@ export class AgentSession {
 			case "system.reboot":
 				await this.requireSystem().reboot();
 				return { ok: true };
+			case "disks.create": {
+				const stream = streamId(params.stream);
+				const raid = this.requireRaid();
+				if (raid.running) throw new Error("Another disk operation runs on this host.");
+				const request = createParams(params);
+				this.pipe(
+					stream,
+					(push) => raid.create(request, push),
+					() => this.refreshStorage(),
+				);
+				return { ok: true };
+			}
+			case "disks.member": {
+				const stream = streamId(params.stream);
+				const raid = this.requireRaid();
+				if (raid.running) throw new Error("Another disk operation runs on this host.");
+				const request = memberParams(params);
+				this.pipe(
+					stream,
+					(push) => raid.member(request, push),
+					() => this.refreshStorage(),
+				);
+				return { ok: true };
+			}
+			case "disks.import": {
+				const stream = streamId(params.stream);
+				const raid = this.requireRaid();
+				if (raid.running) throw new Error("Another disk operation runs on this host.");
+				const request = importParams(params);
+				this.pipe(
+					stream,
+					(push) => raid.import(request, push),
+					() => this.refreshStorage(),
+				);
+				return { ok: true };
+			}
+			case "shares.inspect": {
+				const list = Array.isArray(params.shares) ? params.shares : [];
+				return this.requireShares().inspect(
+					list.slice(0, 200).map((s: any) => ({ name: String(s?.name ?? ""), path: String(s?.path ?? ""), mount: String(s?.mount ?? "/") })),
+				);
+			}
+			case "files.list":
+				return await this.requireFiles().list(String(params.share), String(params.path ?? ""));
+			case "files.read":
+				return await this.requireFiles().read(String(params.share), String(params.path), Number(params.offset), Number(params.length));
+			case "files.write":
+				return await this.requireFiles().write(
+					String(params.share),
+					String(params.path),
+					String(params.upload),
+					Number(params.offset),
+					String(params.data ?? ""),
+					params.done === true,
+				);
+			case "files.abort":
+				await this.requireFiles().abort(String(params.upload));
+				return { ok: true };
+			case "files.mkdir":
+				await this.requireFiles().mkdir(String(params.share), String(params.path));
+				return { ok: true };
+			case "files.rename":
+				await this.requireFiles().rename(String(params.share), String(params.path), String(params.name));
+				return { ok: true };
+			case "files.delete":
+				return await this.requireFiles().delete(String(params.share), String(params.path));
+			case "ups.configure": {
+				if (!this.ups) throw new Error("This agent does not watch a UPS.");
+				const config = params.config === null ? null : powerConfigOf(params.config);
+				if (params.config !== null && config === null) throw new Error("That UPS setting is not valid.");
+				await this.ups.configure(config);
+				return { ok: true };
+			}
+			case "disks.spindown": {
+				if (!this.spindown) throw new Error("This agent does not spin drives down.");
+				await this.spindown.set(Number(params.minutes));
+				const report = this.lastStorage();
+				if (report) await this.spindown.apply(report.ata ?? [], this.log.warn);
+				return { ok: true };
+			}
+			case "smart.test": {
+				const device = String(params.device ?? "");
+				const kind = params.kind === "long" ? "long" : "short";
+				if (!/^\/dev\/(sd[a-z]+|nvme\d+)$/.test(device)) throw new Error("Not a drive this agent tests.");
+				const result = await execCommand(["smartctl", "-t", kind, device], { timeoutMs: 60_000 });
+				// smartctl sets bit 2 of its exit code when a command failed; the rest are health notes.
+				if (result.code & 0b111) throw new Error(`smartctl could not start the test: ${result.output.trim().split("\n").slice(-2).join(" ")}`);
+				this.refreshStorage();
+				return { ok: true };
+			}
+			case "shares.owner":
+				return this.requireShares().giveToOwner(
+					{ path: String(params.path ?? ""), mount: String(params.mount ?? "/"), owner: String(params.owner ?? "") },
+					(line) => this.log.info(line),
+				);
+			case "shares.apply":
+				return this.requireShares().apply(sharesConfig(params));
+			case "disks.check": {
+				const action = params.action === "idle" ? "idle" : "check";
+				await this.requireRaid().check(String(params.device ?? ""), action);
+				this.refreshStorage();
+				return { ok: true };
+			}
+			case "disks.delete": {
+				const stream = streamId(params.stream);
+				const raid = this.requireRaid();
+				if (raid.running) throw new Error("Another disk operation runs on this host.");
+				const request = { device: String(params.device ?? ""), members: Array.isArray(params.members) ? params.members.map(String).slice(0, 64) : [] };
+				this.pipe(
+					stream,
+					(push) => raid.delete(request, push),
+					() => this.refreshStorage(),
+				);
+				return { ok: true };
+			}
 			case "stack.run":
 				return this.runStack(String(params.stream ?? ""), {
 					...stackFiles(params),
@@ -481,6 +625,11 @@ export class AgentSession {
 				return tool.command[0] === "podman" ? "podman" : "docker";
 			},
 		};
+	}
+
+	private requireRaid(): RaidManager {
+		if (!this.raid) throw new Error("This agent does not manage disks.");
+		return this.raid;
 	}
 
 	private requireStacks(): StackService {

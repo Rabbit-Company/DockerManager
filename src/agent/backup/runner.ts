@@ -517,7 +517,7 @@ export async function deleteBackup(input: { destination: DestinationConfig; set:
 /** Writes, reads back and deletes a small file, so a destination is known to work before the first backup. */
 export async function testDestination(config: DestinationConfig, open = openStore): Promise<string> {
 	const target = await open(config);
-	const key = `.dockermanager-test-${Date.now().toString(36)}`;
+	const key = `.rabbithop-test-${Date.now().toString(36)}`;
 	try {
 		const writer = await target.writer(key);
 		await writer.write(new TextEncoder().encode("ok"));

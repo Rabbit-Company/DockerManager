@@ -9,7 +9,13 @@ import { Firewall, run as runCommand } from "./firewall.ts";
 import { dirname, join } from "node:path";
 import { defaultStacksDir, StackService } from "./stacks.ts";
 import { enroll, readState, statePath, writeState } from "./state.ts";
-import { StorageMonitor } from "./storage.ts";
+import { CheckHistory } from "./checks.ts";
+import { RaidManager } from "./raid.ts";
+import { ShareManager } from "./shares.ts";
+import { Spindown } from "./spindown.ts";
+import { UpsMonitor } from "./ups.ts";
+import { FileBrowser } from "./files.ts";
+import { readStorage, StorageMonitor } from "./storage.ts";
 import { SystemPackages } from "./system.ts";
 
 const SYSTEM_CHECK_MS = 6 * 3_600_000;
@@ -29,8 +35,8 @@ Usage:
   agent version
 
 Environment:
-  AGENT_STATE        state file (default /etc/dockermanager/agent.json as root, ./data/agent.json otherwise)
-  STACKS_DIR         where new stacks are written (default /opt/dockermanager/stacks as root, ./data/stacks otherwise)
+  AGENT_STATE        state file (default /etc/rabbithop/agent.json as root, ./data/agent.json otherwise)
+  STACKS_DIR         where new stacks are written (default /opt/rabbithop/stacks as root, ./data/stacks otherwise)
   CONTAINER_SOCKET   Docker or Podman socket (default: first of ${socketCandidates().join(", ")})`;
 
 async function runtimeClient(): Promise<RuntimeClient> {
@@ -71,7 +77,25 @@ async function run(): Promise<void> {
 		log,
 	);
 	collector.start();
-	const storage = new StorageMonitor((report) => session?.offerStorage(report), log.warn);
+	const raid = new RaidManager();
+	const shares = new ShareManager();
+	/** Deleted files in recycle bins expire; checked a few minutes after start and then every 6 hours. */
+	const emptyBins = () => void shares.emptyRecycleBins(log.warn).catch((err: Error) => log.warn(`Emptying recycle bins failed: ${err.message}`));
+	setTimeout(emptyBins, 5 * 60_000).unref?.();
+	setInterval(emptyBins, 6 * 3_600_000).unref?.();
+	const files = new FileBrowser((path) => shares.servedFolder(path));
+	const ups = new UpsMonitor(join(dirname(statePath()), "ups.json"), (report) => session?.offerUps(report), log.warn);
+	ups.start();
+	const spindown = new Spindown(join(dirname(statePath()), "spindown.json"));
+	const checks = new CheckHistory(join(dirname(statePath()), "raid-checks.json"));
+	const storage = new StorageMonitor(
+		(report) => {
+			void spindown.apply(report.ata ?? [], log.warn);
+			session?.offerStorage(report);
+		},
+		log.warn,
+		(options) => readStorage(undefined, undefined, { ...options, management: () => raid.status(), checks }),
+	);
 	storage.start();
 	const stacks = new StackService(
 		runtime.socket,
@@ -100,6 +124,7 @@ async function run(): Promise<void> {
 		stopping = true;
 		collector.stop();
 		storage.stop();
+		ups.stop();
 		session?.close();
 		setTimeout(() => process.exit(0), 1000).unref();
 	};
@@ -108,7 +133,23 @@ async function run(): Promise<void> {
 
 	for (let attempt = 0; !stopping;) {
 		const started = Date.now();
-		session = new AgentSession(state, runtime, log, { buffer, lastDisk: () => collector.lastDisk }, stacks, firewall, undefined, () => storage.last, system);
+		session = new AgentSession(
+			state,
+			runtime,
+			log,
+			{ buffer, lastDisk: () => collector.lastDisk },
+			stacks,
+			firewall,
+			undefined,
+			() => storage.last,
+			system,
+			raid,
+			() => storage.refresh(),
+			shares,
+			spindown,
+			ups,
+			files,
+		);
 		await session.run();
 		if (stopping) break;
 		attempt = Date.now() - started > 60_000 ? 0 : attempt + 1;

@@ -154,7 +154,7 @@ export async function deliver(config: ChannelConfig, n: Notice, fetcher: typeof 
 			await check(
 				await fetcher(config.url, {
 					method: "POST",
-					headers: { "Content-Type": "application/json", "X-DockerManager-Signature": `sha256=${signature}`, "User-Agent": `${APP_NAME} alerts` },
+					headers: { "Content-Type": "application/json", "X-RabbitHop-Signature": `sha256=${signature}`, "User-Agent": `${APP_NAME} alerts` },
 					body,
 					signal: AbortSignal.timeout(TIMEOUT_MS),
 				}),

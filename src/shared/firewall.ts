@@ -22,7 +22,7 @@ export interface FirewallPolicy {
 	sshPort: number;
 }
 
-export const TABLE = "dockermanager";
+export const TABLE = "rabbithop";
 
 export const RULES_EXAMPLE = `# action protocol ports [from source] [to host|containers] [# note]
 allow tcp 22 from 10.0.0.0/8 to host        # SSH from the LAN

@@ -2842,3 +2842,55 @@ pre.nft-rules {
 .console-screen .xterm {
 	height: 100%;
 }
+
+/* File browser */
+.path-crumbs {
+	overflow-wrap: anywhere;
+}
+
+.file-menu {
+	position: relative;
+}
+
+.file-menu > summary {
+	list-style: none;
+}
+
+.file-menu > summary::-webkit-details-marker {
+	display: none;
+}
+
+.file-menu .menu {
+	min-width: 280px;
+	padding: 12px;
+}
+
+/* UPS */
+.ups-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 28px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.ups-list li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.ups-strip {
+	margin-bottom: 16px;
+}
+
+.ups-strip h2 {
+	margin-bottom: 8px;
+}
+
+.ups-strip-alert {
+	border-color: var(--warn);
+	box-shadow: inset 4px 0 0 var(--warn);
+}

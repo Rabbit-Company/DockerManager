@@ -39,25 +39,25 @@ jobs:
       - name: Package binaries
         run: |
           mkdir -p release
-          install -m 755 dist/controller-linux-x64 release/dockermanager-controller-linux-x64
-          install -m 755 dist/controller-linux-arm64 release/dockermanager-controller-linux-arm64
-          install -m 755 dist/agent-linux-x64 release/dockermanager-agent-linux-x64
-          install -m 755 dist/agent-linux-arm64 release/dockermanager-agent-linux-arm64
+          install -m 755 dist/controller-linux-x64 release/rabbithop-controller-linux-x64
+          install -m 755 dist/controller-linux-arm64 release/rabbithop-controller-linux-arm64
+          install -m 755 dist/agent-linux-x64 release/rabbithop-agent-linux-x64
+          install -m 755 dist/agent-linux-arm64 release/rabbithop-agent-linux-arm64
           for arch in x64 arm64; do
-            stage="/tmp/dockermanager-package-$arch"
+            stage="/tmp/rabbithop-package-$arch"
             mkdir -p "$stage"
-            install -m 755 "dist/controller-linux-$arch" "$stage/dockermanager-controller"
+            install -m 755 "dist/controller-linux-$arch" "$stage/rabbithop-controller"
             install -m 755 dist/agent-linux-x64 "$stage/agent-linux-x64"
             install -m 755 dist/agent-linux-arm64 "$stage/agent-linux-arm64"
-            install -m 644 packaging/dockermanager-controller.service "$stage/dockermanager-controller.service"
-            tar -C "$stage" --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -cf - . | gzip -n > "release/dockermanager-linux-$arch.tar.gz"
+            install -m 644 packaging/rabbithop-controller.service "$stage/rabbithop-controller.service"
+            tar -C "$stage" --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -cf - . | gzip -n > "release/rabbithop-linux-$arch.tar.gz"
           done
           install -m 755 packaging/install.sh release/install.sh
           cd release
-          sha256sum dockermanager-* install.sh > SHA256SUMS
+          sha256sum rabbithop-* install.sh > SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
-          name: dockermanager-binaries
+          name: rabbithop-binaries
           path: release/
           if-no-files-found: error
 
@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: dockermanager-binaries
+          name: rabbithop-binaries
           path: release
       - name: Publish GitHub release
         env:
@@ -79,10 +79,10 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           release_id=$(gh release view "$RELEASE_TAG" --json databaseId --jq '.databaseId')
-          gh api "repos/$GH_REPO/releases/$release_id/assets" --paginate --jq '.[] | [.name, .digest] | @tsv' > /tmp/dockermanager-release-assets.tsv
-          for asset in release/dockermanager-* release/install.sh release/SHA256SUMS; do
+          gh api "repos/$GH_REPO/releases/$release_id/assets" --paginate --jq '.[] | [.name, .digest] | @tsv' > /tmp/rabbithop-release-assets.tsv
+          for asset in release/rabbithop-* release/install.sh release/SHA256SUMS; do
             name="${asset##*/}"
-            remote_digest=$(awk -F '\t' -v asset_name="$name" '$1 == asset_name { print $2; exit }' /tmp/dockermanager-release-assets.tsv)
+            remote_digest=$(awk -F '\t' -v asset_name="$name" '$1 == asset_name { print $2; exit }' /tmp/rabbithop-release-assets.tsv)
             if [ -n "$remote_digest" ]; then
               local_digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
               if [ "$remote_digest" != "$local_digest" ]; then

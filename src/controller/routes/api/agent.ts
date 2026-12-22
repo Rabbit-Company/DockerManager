@@ -91,8 +91,38 @@ case "$(uname -m)" in
 	*) echo "Unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 case "$URL" in https://*) ;; *) echo "Warning: $URL is not HTTPS. Use it only on a trusted network." >&2 ;; esac
-BIN="$ROOT/usr/local/bin/dockermanager-agent"
-UNIT="$ROOT/etc/systemd/system/dockermanager-agent.service"
+BIN="$ROOT/usr/local/bin/rabbithop-agent"
+UNIT="$ROOT/etc/systemd/system/rabbithop-agent.service"
+write_unit() {
+	mkdir -p "$(dirname "$UNIT")"
+	cat > "$UNIT" <<'UNIT'
+[Unit]
+Description=RabbitHop agent
+After=network-online.target docker.service podman.socket
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/rabbithop-agent run
+Restart=always
+RestartSec=5
+Environment=AGENT_STATE=/etc/rabbithop/agent.json
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+# Before RabbitHop the project was called DockerManager. Move such an agent to the new names, keeping its enrollment.
+OLD_UNIT="$ROOT/etc/systemd/system/dockermanager-agent.service"
+if [ -f "$OLD_UNIT" ]; then
+	echo "Moving the DockerManager agent to RabbitHop"
+	systemctl disable --now dockermanager-agent >/dev/null 2>&1 || true
+	if [ -d "$ROOT/etc/dockermanager" ] && [ ! -e "$ROOT/etc/rabbithop" ]; then mv "$ROOT/etc/dockermanager" "$ROOT/etc/rabbithop"; fi
+	[ -f "$ROOT/usr/local/bin/dockermanager-agent" ] && [ ! -f "$BIN" ] && cp -p "$ROOT/usr/local/bin/dockermanager-agent" "$BIN"
+	rm -f "$OLD_UNIT" "$ROOT/usr/local/bin/dockermanager-agent"
+	write_unit
+	systemctl daemon-reload
+	systemctl enable rabbithop-agent >/dev/null
+fi
 if [ "$UPDATE" = yes ]; then
 	[ -f "$UNIT" ] && [ -f "$BIN" ] || { echo "The agent is not installed here. Use the join command from the controller instead." >&2; exit 1; }
 	BEFORE="$("$BIN" version 2>/dev/null || echo unknown)"
@@ -103,31 +133,16 @@ chmod 755 "$BIN.tmp"
 # A running program cannot be overwritten, but it can be replaced.
 mv "$BIN.tmp" "$BIN"
 if [ "$UPDATE" = yes ]; then
-	systemctl restart dockermanager-agent
+	systemctl restart rabbithop-agent
 	echo "The agent is updated from $BEFORE to $("$BIN" version 2>/dev/null || echo unknown) and running again."
 	exit 0
 fi
 "$BIN" enroll --url "$URL" --token "$TOKEN"
-mkdir -p "$(dirname "$UNIT")"
-cat > "$UNIT" <<'UNIT'
-[Unit]
-Description=DockerManager agent
-After=network-online.target docker.service podman.socket
-Wants=network-online.target
-
-[Service]
-ExecStart=/usr/local/bin/dockermanager-agent run
-Restart=always
-RestartSec=5
-Environment=AGENT_STATE=/etc/dockermanager/agent.json
-
-[Install]
-WantedBy=multi-user.target
-UNIT
+write_unit
 systemctl daemon-reload
-systemctl enable dockermanager-agent >/dev/null
-systemctl restart dockermanager-agent
-echo "The agent is running. Check it with: systemctl status dockermanager-agent"
+systemctl enable rabbithop-agent >/dev/null
+systemctl restart rabbithop-agent
+echo "The agent is running. Check it with: systemctl status rabbithop-agent"
 `;
 }
 
@@ -232,7 +247,7 @@ export function agentRoutes(app: Web<AppState>, hub: Hub): void {
 			if (msg.type === "watch") {
 				const wanted = new Set(
 					msg.topics.filter(
-						(t) => t === "hosts" || t === "metrics" || t === "alerts" || /^(host|metrics|deploy|backup|task|move|transfer|system):\d{1,15}$/.test(t),
+						(t) => t === "hosts" || t === "metrics" || t === "alerts" || /^(host|metrics|deploy|backup|task|move|transfer|system|disks):\d{1,15}$/.test(t),
 					),
 				);
 				for (const topic of socket.data.topics!) if (!wanted.has(topic)) socket.unsubscribe(topic);

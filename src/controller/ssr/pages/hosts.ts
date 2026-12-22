@@ -1,4 +1,17 @@
-import type { ContainerDetail, ContainerSummary, DiskUsage, HostFacts, MetricsSample, Snapshot, StorageReport } from "../../../shared/protocol.ts";
+import type {
+	AtaDrive,
+	BlockDisk,
+	ContainerDetail,
+	ContainerSummary,
+	DiskUsage,
+	HostFacts,
+	MdArray,
+	MetricsSample,
+	NvmeDrive,
+	SelfTestState,
+	Snapshot,
+	StorageReport,
+} from "../../../shared/protocol.ts";
 import type { AuditEntry } from "../../db/audit.ts";
 import type { Host } from "../../db/hosts.ts";
 import { ago, bytes, dateTime, portRows, shortId, stateTone, type PortRow } from "../format.ts";
@@ -8,6 +21,9 @@ import type { ChartView, Range } from "../../db/metrics.ts";
 import { canSelfUpdate, isOlderVersion, VERSION } from "../../../shared/version.ts";
 import type { NetworkUnit } from "../../../shared/units.ts";
 import { changedFilesystems, filesystemSetting } from "../../db/filesystems.ts";
+import { managementProblem } from "../../disks.ts";
+import { fileSharingPanel } from "./shares.ts";
+import { diskManagementPanel, driveCarePanel, importCandidates, importPanel, memberRole, syncText } from "./disks.ts";
 import { chartsPanel, containerValues, engineDiskPanel, filesystemsPanel, hostValues, live } from "./metrics.ts";
 
 export interface HostView {
@@ -217,6 +233,7 @@ const TABS = [
 	["stacks", "Stacks"],
 	["metrics", "Metrics"],
 	["storage", "Storage"],
+	["shares", "Shares"],
 	["images", "Images"],
 	["volumes", "Volumes"],
 	["networks", "Networks"],
@@ -367,7 +384,7 @@ export function offlineNote(view: HostView): SafeHtml {
 		<h2>The agent is offline</h2>
 		<p>
 			${view.host.lastSeenAt ? `Last seen ${ago(view.host.lastSeenAt)}.` : "It never connected."} Check that the service runs on the host with
-			<code>systemctl status dockermanager-agent</code>.
+			<code>systemctl status rabbithop-agent</code>.
 		</p>
 	</section>`;
 }
@@ -589,7 +606,7 @@ function filesystemsSettings(view: HostView, csrf: string): SafeHtml {
 	</section>`;
 }
 
-function settingsTab(view: HostView, csrf: string, updateCommand: string): SafeHtml {
+function settingsTab(view: HostView, csrf: string, updateCommand: string, extra?: SafeHtml): SafeHtml {
 	return html`${agentUpdatePanel(view, updateCommand, csrf)}
 		<section class="panel narrow stack">
 			<form method="post" action="/hosts/${view.host.id}/rename" class="stack">
@@ -603,7 +620,9 @@ function settingsTab(view: HostView, csrf: string, updateCommand: string): SafeH
 			<p class="muted">Reinstalled the server or lost the agent state file? Create a new join command and run it there.</p>
 			<div><a class="button" href="/hosts/${view.host.id}/join">Join command</a></div>
 		</section>
-		${filesystemsSettings(view, csrf)}
+		${filesystemsSettings(view, csrf)} ${diskManagementPanel({ hostId: view.host.id, csrf, on: view.host.diskManagement })}
+		${driveCarePanel({ hostId: view.host.id, csrf, smartTests: view.host.smartTests, spindownMinutes: view.host.spindownMinutes })} ${extra ?? ""}
+		${fileSharingPanel({ hostId: view.host.id, csrf, on: view.host.fileSharing })}
 		<section class="panel narrow stack danger-zone">
 			<h2>Remove host</h2>
 			<p class="muted">The agent is disconnected and can no longer sign in. Containers on the server keep running.</p>
@@ -624,107 +643,307 @@ function storagePanels(view: HostView): SafeHtml {
 	</div>`;
 }
 
+/** The newest self-test, how long ago in drive hours, or one that runs now. Empty for agents that do not read the log. */
+export function selfTestCell(drive: { selfTest?: SelfTestState | null; powerOnHours: number | null }): SafeHtml {
+	const st = drive.selfTest;
+	if (!st) return html`<span class="muted">unknown</span>`;
+	const running = st.running === null ? "" : html`<div class="muted small">running, ${st.running}% done</div>`;
+	if (!st.last) return html`${st.running === null ? html`<span class="muted">none yet</span>` : ""}${running}`;
+	const tone = st.last.result === "passed" ? "ok" : st.last.result === "failed" ? "bad" : "idle";
+	const ago =
+		st.last.powerOnHours !== null && drive.powerOnHours !== null && drive.powerOnHours >= st.last.powerOnHours
+			? `${drive.powerOnHours - st.last.powerOnHours} hours ago`
+			: "";
+	return html`<span class="badge badge-${tone}">${st.last.result}</span>
+		<div class="muted small">${[st.last.kind === "other" ? "" : st.last.kind, ago].filter(Boolean).join(", ")}</div>
+		${running}`;
+}
+
+function nvmeTable(drives: NvmeDrive[]): SafeHtml {
+	return html`<div class="table-wrap">
+		<table class="table">
+			<thead>
+				<tr>
+					<th>Drive</th>
+					<th>Health</th>
+					<th>Life used</th>
+					<th>Spare</th>
+					<th>Temperature</th>
+					<th>Media errors</th>
+					<th>Written</th>
+					<th>Self-test</th>
+				</tr>
+			</thead>
+			<tbody>
+				${drives.map((drive) => {
+					const bad =
+						drive.passed === false ||
+						(drive.criticalWarning ?? 0) > 0 ||
+						(drive.mediaErrors ?? 0) > 0 ||
+						(drive.sparePercent !== null && drive.spareThresholdPercent !== null && drive.sparePercent <= drive.spareThresholdPercent);
+					const worn = (drive.usedPercent ?? 0) >= 90;
+					const label = drive.error ? "unavailable" : bad ? "check drive" : worn ? "replace soon" : "healthy";
+					const tone = drive.error ? "idle" : bad ? "bad" : worn ? "warn" : "ok";
+					return html`<tr>
+						<td>
+							<strong>${drive.device}</strong>
+							<div class="muted small">${drive.model ?? "unknown model"}${drive.capacityBytes === null ? "" : `, ${bytes(drive.capacityBytes)}`}</div>
+							<div class="muted small mono">${drive.serial ?? ""}</div>
+						</td>
+						<td><span class="badge badge-${tone}">${label}</span>${drive.error ? html`<div class="muted small">${drive.error}</div>` : ""}</td>
+						<td>${drive.usedPercent === null ? "unknown" : `${drive.usedPercent}%`}</td>
+						<td>${drive.sparePercent === null ? "unknown" : `${drive.sparePercent}%`}</td>
+						<td>${drive.temperatureC === null ? "unknown" : html`${drive.temperatureC} &deg;C`}</td>
+						<td>
+							${drive.mediaErrors ?? "unknown"}
+							<div class="muted small">${drive.errorLogEntries ?? "unknown"} log entries</div>
+						</td>
+						<td>
+							${drive.dataWrittenBytes === null ? "unknown" : bytes(drive.dataWrittenBytes)}
+							<div class="muted small">${drive.powerOnHours ?? "unknown"} hours on</div>
+						</td>
+						<td>${selfTestCell(drive)}</td>
+					</tr>`;
+				})}
+			</tbody>
+		</table>
+	</div>`;
+}
+
+/** Health of a SATA or SAS drive, worst first. */
+export function ataHealth(drive: AtaDrive): { label: string; tone: "ok" | "warn" | "bad" | "idle" } {
+	if (drive.smart === "unsupported") return { label: "no SMART", tone: "idle" };
+	if (drive.smart === "error") return { label: "unavailable", tone: "idle" };
+	if (drive.passed === false || (drive.pending ?? 0) > 0 || (drive.uncorrectable ?? 0) > 0) return { label: "check drive", tone: "bad" };
+	if ((drive.usedPercent ?? 0) >= 90) return { label: "replace soon", tone: "warn" };
+	if ((drive.reallocated ?? 0) > 0) return { label: "watch", tone: "warn" };
+	if (drive.asleep && drive.passed === null) return { label: "asleep", tone: "idle" };
+	return { label: "healthy", tone: "ok" };
+}
+
+function ataTable(drives: AtaDrive[]): SafeHtml {
+	const unknown = (n: number | null) => (n === null ? "unknown" : String(n));
+	return html`<div class="table-wrap">
+		<table class="table">
+			<thead>
+				<tr>
+					<th>Drive</th>
+					<th>Health</th>
+					<th>Reallocated</th>
+					<th>Pending</th>
+					<th>Uncorrectable</th>
+					<th>Temperature</th>
+					<th>Life used</th>
+					<th>Powered on</th>
+					<th>Self-test</th>
+				</tr>
+			</thead>
+			<tbody>
+				${drives.map((drive) => {
+					const { label, tone } = ataHealth(drive);
+					const kind = [drive.transport?.toUpperCase(), drive.kind?.toUpperCase()].filter(Boolean).join(" ");
+					return html`<tr>
+						<td>
+							<strong>${drive.device}</strong>
+							<div class="muted small">
+								${drive.model ?? "unknown model"}${drive.capacityBytes === null ? "" : `, ${bytes(drive.capacityBytes)}`}${kind ? `, ${kind}` : ""}
+							</div>
+							<div class="muted small mono">${drive.serial ?? ""}</div>
+						</td>
+						<td>
+							<span class="badge badge-${tone}">${label}</span>
+							${drive.error ? html`<div class="muted small">${drive.error}</div>` : ""}
+							${drive.asleep && drive.passed !== null ? html`<div class="muted small">Spun down, so the last reading is shown</div>` : ""}
+						</td>
+						<td>${unknown(drive.reallocated)}</td>
+						<td>${unknown(drive.pending)}</td>
+						<td>${unknown(drive.uncorrectable)}</td>
+						<td>${drive.temperatureC === null ? "unknown" : html`${drive.temperatureC} &deg;C`}</td>
+						<td>${drive.usedPercent === null ? (drive.kind === "hdd" ? html`<span class="muted">not rated</span>` : "unknown") : `${drive.usedPercent}%`}</td>
+						<td class="nowrap">${drive.powerOnHours === null ? "unknown" : `${drive.powerOnHours} hours`}</td>
+						<td>${drive.smart === "ok" ? selfTestCell(drive) : ""}</td>
+					</tr>`;
+				})}
+			</tbody>
+		</table>
+	</div>`;
+}
+
+const STATUS: Record<BlockDisk["status"], { label: string; tone: string }> = {
+	system: { label: "system", tone: "idle" },
+	"in-use": { label: "in use", tone: "idle" },
+	free: { label: "free", tone: "ok" },
+};
+
+const TRANSPORT: Record<string, string> = { nvme: "NVMe", sata: "SATA", sas: "SAS", usb: "USB", ata: "ATA", virtio: "virtio", mmc: "SD card" };
+
+function disksTable(disks: BlockDisk[]): SafeHtml {
+	return html`<div class="table-wrap">
+		<table class="table">
+			<thead>
+				<tr>
+					<th>Disk</th>
+					<th>Size</th>
+					<th>Type</th>
+					<th>Use</th>
+				</tr>
+			</thead>
+			<tbody>
+				${disks.map((disk) => {
+					const type = [
+						disk.transport ? (TRANSPORT[disk.transport] ?? disk.transport.toUpperCase()) : null,
+						disk.transport === "nvme" ? null : disk.rotational ? "HDD" : "SSD",
+						disk.removable ? "removable" : null,
+						disk.readOnly ? "read-only" : null,
+					].filter(Boolean);
+					const status = STATUS[disk.status];
+					return html`<tr>
+						<td>
+							<strong>${disk.path}</strong>
+							<div class="muted small">${disk.model ?? "unknown model"}${disk.serial ? `, ${disk.serial}` : ""}</div>
+							${disk.byId ? html`<div class="muted small mono">${disk.byId}</div>` : ""}
+						</td>
+						<td class="nowrap">${bytes(disk.sizeBytes)}</td>
+						<td>${type.join(", ")}</td>
+						<td>
+							<span class="badge badge-${status.tone}">${status.label}</span>
+							${disk.reasons.length > 0 ? html`<div class="muted small">${disk.reasons.join(", ")}</div>` : ""}
+						</td>
+					</tr>`;
+				})}
+			</tbody>
+		</table>
+	</div>`;
+}
+
+function arraysTable(arrays: MdArray[], hostId: number, manage: boolean): SafeHtml {
+	return html`<div class="table-wrap">
+		<table class="table">
+			<thead>
+				<tr>
+					<th>Array</th>
+					<th>Level</th>
+					<th>Size</th>
+					<th>Members</th>
+					<th>Status</th>
+					${manage ? html`<th><span class="visually-hidden">Actions</span></th>` : ""}
+				</tr>
+			</thead>
+			<tbody>
+				${arrays.map((array) => {
+					const missing = array.degraded;
+					const faulty = (array.memberStates ?? []).filter((m) => m.state.includes("faulty"));
+					const label = missing === null ? "unknown" : missing > 0 ? `${missing} missing` : faulty.length > 0 ? `${faulty.length} faulty` : "healthy";
+					const tone = missing === null ? "idle" : missing > 0 || faulty.length > 0 ? "bad" : "ok";
+					const members = array.raidDisks === null || missing === null ? "unknown" : `${array.raidDisks - missing} of ${array.raidDisks} drives`;
+					const busy = syncText(array);
+					const memberList =
+						array.memberStates && array.memberStates.length > 0
+							? array.memberStates.map((m) => {
+									const role = memberRole(m.state, m.slot);
+									return role === "working" ? m.name : `${m.name} (${role})`;
+								})
+							: array.members;
+					return html`<tr>
+						<td>
+							<span class="mono">${array.device}</span>
+							${array.name ? html`<div class="muted small">${array.name}</div>` : ""}
+							${array.mounts && array.mounts.length > 0 ? html`<div class="muted small mono">${array.mounts.join(", ")}</div>` : ""}
+						</td>
+						<td>${array.level}</td>
+						<td>${typeof array.sizeBytes === "number" ? bytes(array.sizeBytes) : "unknown"}</td>
+						<td>${memberList.join(", ") || "unknown"}</td>
+						<td>
+							<span class="badge badge-${tone}">${label}</span>
+							<div class="muted small">${members}, ${array.state}</div>
+							${busy ? html`<div class="small">${busy}</div>` : ""}
+							${array.mismatches ? html`<div class="muted small">${array.mismatches} mismatched blocks in the last check</div>` : ""}
+						</td>
+						${
+							manage
+								? html`<td>
+										<a class="button small" href="/hosts/${hostId}/disks/arrays/${array.device.slice(5)}">Manage</a>
+									</td>`
+								: ""
+						}
+					</tr>`;
+				})}
+			</tbody>
+		</table>
+	</div>`;
+}
+
 function storageTab(view: HostView): SafeHtml {
 	const report = view.storage;
 	if (!report)
 		return html`<section class="panel">
 			<h2>Physical storage</h2>
-			<p class="muted">Waiting for the agent to report NVMe and RAID health.</p>
+			<p class="muted">Waiting for the agent to report drive and RAID health.</p>
 		</section>`;
+	const ata = report.ata ?? [];
+	const problem = managementProblem(view.host, report, view.online);
+	const manage = problem === null;
+	const freeDisks = (report.disks ?? []).filter((d) => d.status === "free" && !d.readOnly).length;
+	const createButton = manage && freeDisks >= 2 ? html`<a class="button small" href="/hosts/${view.host.id}/disks/new">Create array</a>` : "";
+	const diskNote = !view.host.diskManagement
+		? html`<p class="muted small">
+				To create and delete arrays here, turn on disk management in this host's <a href="/hosts/${view.host.id}?tab=settings">Settings</a>.
+			</p>`
+		: problem
+			? html`<p class="muted small">${problem}</p>`
+			: freeDisks < 2
+				? html`<p class="muted small">Connect at least two free disks to create an array.</p>`
+				: report.management?.busy
+					? html`<p class="muted small">A disk operation runs on this host. <a href="/hosts/${view.host.id}/disks/job">Follow it</a>.</p>`
+					: "";
+	const noSmart = report.smartctl === "missing" ? html`<p class="muted">Install smartmontools on this host to read drive health.</p>` : "";
 	return html`<div class="stack">
 		<p class="muted small">Checked ${ago(new Date(report.takenAt).toISOString())}${view.online ? "" : ", before the agent went offline"}.</p>
 		<section class="panel">
-			<h2>NVMe drives</h2>
-			${report.smartctl === "missing" ? html`<p class="muted">Install smartmontools on this host to read NVMe health.</p>` : ""}
+			<h2>Disks</h2>
 			${
-				report.drives.length === 0
-					? html`<p class="muted">No NVMe controllers found.</p>`
-					: html`<div class="table-wrap">
-							<table class="table">
-								<thead>
-									<tr>
-										<th>Drive</th>
-										<th>Health</th>
-										<th>Life used</th>
-										<th>Spare</th>
-										<th>Temperature</th>
-										<th>Media errors</th>
-										<th>Written</th>
-									</tr>
-								</thead>
-								<tbody>
-									${report.drives.map((drive) => {
-										const bad =
-											drive.passed === false ||
-											(drive.criticalWarning ?? 0) > 0 ||
-											(drive.mediaErrors ?? 0) > 0 ||
-											(drive.sparePercent !== null && drive.spareThresholdPercent !== null && drive.sparePercent <= drive.spareThresholdPercent);
-										const worn = (drive.usedPercent ?? 0) >= 90;
-										const label = drive.error ? "unavailable" : bad ? "check drive" : worn ? "replace soon" : "healthy";
-										const tone = drive.error ? "idle" : bad ? "bad" : worn ? "warn" : "ok";
-										return html`<tr>
-											<td>
-												<strong>${drive.device}</strong>
-												<div class="muted small">${drive.model ?? "unknown model"}${drive.capacityBytes === null ? "" : `, ${bytes(drive.capacityBytes)}`}</div>
-												<div class="muted small mono">${drive.serial ?? ""}</div>
-											</td>
-											<td><span class="badge badge-${tone}">${label}</span>${drive.error ? html`<div class="muted small">${drive.error}</div>` : ""}</td>
-											<td>${drive.usedPercent === null ? "unknown" : `${drive.usedPercent}%`}</td>
-											<td>${drive.sparePercent === null ? "unknown" : `${drive.sparePercent}%`}</td>
-											<td>${drive.temperatureC === null ? "unknown" : html`${drive.temperatureC} &deg;C`}</td>
-											<td>
-												${drive.mediaErrors ?? "unknown"}
-												<div class="muted small">${drive.errorLogEntries ?? "unknown"} log entries</div>
-											</td>
-											<td>
-												${drive.dataWrittenBytes === null ? "unknown" : bytes(drive.dataWrittenBytes)}
-												<div class="muted small">${drive.powerOnHours ?? "unknown"} hours on</div>
-											</td>
-										</tr>`;
-									})}
-								</tbody>
-							</table>
-						</div>`
+				report.disks === undefined
+					? html`<p class="muted">Update the agent to list every disk and what uses it.</p>`
+					: report.inventoryError
+						? html`<p class="muted">${report.inventoryError}</p>`
+						: report.disks.length === 0
+							? html`<p class="muted">No disks found.</p>`
+							: disksTable(report.disks)
 			}
 		</section>
 		<section class="panel">
-			<h2>Software RAID</h2>
-			${
-				report.arrays.length === 0
-					? html`<p class="muted">No Linux MD arrays found.</p>`
-					: html`<div class="table-wrap">
-							<table class="table">
-								<thead>
-									<tr>
-										<th>Array</th>
-										<th>Level</th>
-										<th>Members</th>
-										<th>Status</th>
-									</tr>
-								</thead>
-								<tbody>
-									${report.arrays.map((array) => {
-										const missing = array.degraded;
-										const label = missing === null ? "unknown" : missing > 0 ? `${missing} missing` : "healthy";
-										const tone = missing === null ? "idle" : missing > 0 ? "bad" : "ok";
-										const members = array.raidDisks === null || missing === null ? "unknown" : `${array.raidDisks - missing} of ${array.raidDisks} drives`;
-										return html`<tr>
-											<td class="mono">${array.device}</td>
-											<td>${array.level}</td>
-											<td>${array.members.join(", ") || "unknown"}</td>
-											<td>
-												<span class="badge badge-${tone}">${label}</span>
-												<div class="muted small">
-													${members}, ${array.state}${array.syncAction && array.syncAction !== "idle" ? `, ${array.syncAction}` : ""}
-												</div>
-											</td>
-										</tr>`;
-									})}
-								</tbody>
-							</table>
-						</div>`
-			}
+			<div class="logs-head">
+				<h2>Software RAID</h2>
+				${createButton}
+			</div>
+			${diskNote} ${report.arrays.length === 0 ? html`<p class="muted">No Linux MD arrays found.</p>` : arraysTable(report.arrays, view.host.id, manage)}
 		</section>
+		${importPanel(view.host.id, importCandidates(report.arrays, report.dormant ?? []), manage)}
+		${
+			report.drives.length > 0
+				? html`<section class="panel">
+						<h2>NVMe drives</h2>
+						${noSmart} ${nvmeTable(report.drives)}
+					</section>`
+				: ""
+		}
+		${
+			ata.length > 0
+				? html`<section class="panel">
+						<h2>SATA and SAS drives</h2>
+						${report.drives.length > 0 ? "" : noSmart} ${ataTable(ata)}
+					</section>`
+				: ""
+		}
+		${
+			report.drives.length === 0 && ata.length === 0
+				? html`<section class="panel">
+						<h2>Drive health</h2>
+						${noSmart}
+						<p class="muted">No NVMe, SATA or SAS drives found.</p>
+					</section>`
+				: ""
+		}
 	</div>`;
 }
 
@@ -732,11 +951,11 @@ export function hostPage(
 	view: HostView,
 	tab: HostTab,
 	csrf: string,
-	options: { range?: Range; window?: ChartView["window"]; stacks?: Map<string, number>; body?: SafeHtml; updateCommand?: string } = {},
+	options: { range?: Range; window?: ChartView["window"]; stacks?: Map<string, number>; body?: SafeHtml; updateCommand?: string; settings?: SafeHtml } = {},
 ): SafeHtml {
 	const range = options.range ?? "1h";
 	const stacks = options.stacks ?? new Map<string, number>();
-	if (tab === "firewall") {
+	if (tab === "firewall" || tab === "shares") {
 		return html`<div data-live="host">${factsPanel(view)} ${tabs(view.host.id, tab)}</div>
 			<div class="stack">${options.body ?? html``}</div>`;
 	}
@@ -760,7 +979,7 @@ export function hostPage(
 					: tab === "networks"
 						? networksTab(view)
 						: tab === "settings"
-							? settingsTab(view, csrf, options.updateCommand ?? "")
+							? settingsTab(view, csrf, options.updateCommand ?? "", options.settings)
 							: tab === "stacks" || tab === "system"
 								? (options.body ?? html``)
 								: containersTab(view, csrf, stacks);

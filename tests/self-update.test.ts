@@ -1,3 +1,4 @@
+import { DEFAULT_NFS_VERSIONS } from "../src/shared/shares.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,7 +72,7 @@ describe("selfUpdate", () => {
 		const source = setup("source", undefined, { compiled: false });
 		expect(selfUpdate(source.input, source.env)).rejects.toThrow("source checkout");
 		const manual = setup("manual", undefined, { underSystemd: false });
-		expect(selfUpdate(manual.input, manual.env)).rejects.toThrow("does not run as the dockermanager-agent service");
+		expect(selfUpdate(manual.input, manual.env)).rejects.toThrow("does not run as the rabbithop-agent service");
 	});
 
 	test("only agents that know how are offered the button", () => {
@@ -151,6 +152,11 @@ describe("the update button", () => {
 				enrolledAt: null,
 				lastSeenAt: null,
 				createdAt: "",
+				diskManagement: false,
+				fileSharing: false,
+				nfsVersions: [...DEFAULT_NFS_VERSIONS],
+				smartTests: false,
+				spindownMinutes: 0,
 			},
 			online,
 			facts: facts(agentVersion),

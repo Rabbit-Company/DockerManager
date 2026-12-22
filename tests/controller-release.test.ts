@@ -12,7 +12,7 @@ import { get, signIn, testApp } from "./helpers.ts";
 const answer = (body: unknown, status = 200) => (async () => Response.json(body, { status })) as unknown as typeof fetch;
 const release = (tag: string) => ({
 	tag_name: tag,
-	html_url: `https://github.com/Rabbit-Company/DockerManager/releases/tag/${tag}`,
+	html_url: `https://github.com/Rabbit-Company/RabbitHop/releases/tag/${tag}`,
 	published_at: "2026-12-01T10:00:00Z",
 });
 const empty = { latest: null, checkedAt: null, error: null };
@@ -28,7 +28,7 @@ describe("the release check", () => {
 		expect(newerRelease()).toEqual({
 			version: "99.1.2",
 			tag: "v99.1.2",
-			url: "https://github.com/Rabbit-Company/DockerManager/releases/tag/v99.1.2",
+			url: "https://github.com/Rabbit-Company/RabbitHop/releases/tag/v99.1.2",
 			publishedAt: "2026-12-01T10:00:00Z",
 		});
 		expect(found.map((r) => r.version)).toEqual(["99.1.2"]);
@@ -63,19 +63,19 @@ describe("the release check", () => {
 
 	test("links only to the repository's own releases", async () => {
 		await new ReleaseCheck(answer({ tag_name: "v99.0.0", html_url: "https://evil.example/phish" })).check();
-		expect(newerRelease()?.url).toBe("https://github.com/Rabbit-Company/DockerManager/releases/tag/v99.0.0");
+		expect(newerRelease()?.url).toBe("https://github.com/Rabbit-Company/RabbitHop/releases/tag/v99.0.0");
 		expect(newerRelease()?.publishedAt).toBeNull();
 	});
 });
 
 describe("update commands", () => {
 	test("match how the controller was installed", () => {
-		expect(installKind("/usr/local/bin/dockermanager-controller", false)).toBe("script");
+		expect(installKind("/usr/local/bin/rabbithop-controller", false)).toBe("script");
 		expect(installKind("/app/dist/controller", false)).toBe("docker");
 		expect(installKind("/usr/bin/bun", true)).toBe("docker");
 		expect(installKind("/home/me/.bun/bin/bun", false)).toBe("source");
 		expect(updateCommands("script", "v0.6.0")).toBe(
-			"curl -fsSL https://github.com/Rabbit-Company/DockerManager/releases/latest/download/install.sh | sudo VERSION=v0.6.0 sh",
+			"curl -fsSL https://github.com/Rabbit-Company/RabbitHop/releases/latest/download/install.sh | sudo VERSION=v0.6.0 sh",
 		);
 		expect(updateCommands("docker", "v0.6.0")).toContain("docker compose up -d --build");
 		expect(updateCommands("source", "v0.6.0")).toContain("bun install");
@@ -90,12 +90,12 @@ describe("the reminder", () => {
 		expect(page).not.toContain("is available");
 
 		setReleaseState({
-			latest: { version: "99.0.0", tag: "v99.0.0", url: "https://github.com/Rabbit-Company/DockerManager/releases/tag/v99.0.0", publishedAt: null },
+			latest: { version: "99.0.0", tag: "v99.0.0", url: "https://github.com/Rabbit-Company/RabbitHop/releases/tag/v99.0.0", publishedAt: null },
 			checkedAt: new Date().toISOString(),
 			error: null,
 		});
 		page = await (await get(app, "/updates", cookie)).text();
-		expect(page).toContain("DockerManager 99.0.0 is available");
+		expect(page).toContain("RabbitHop 99.0.0 is available");
 		expect(page).toContain(`This controller runs ${VERSION}.`);
 		expect(page).toContain('id="controller-update"');
 		expect(page).toContain("All images are up to date");
@@ -108,9 +108,9 @@ describe("the reminder", () => {
 		await sql`DELETE FROM alerts WHERE rule = 'controller_update'`;
 		const hub = new Hub({ publish: () => {}, saveFacts: async () => {}, touch: async () => {}, metrics: () => {}, warn: () => {} });
 		const alerting = new Alerting(hub, "https://ctl");
-		const r = { version: "99.0.0", url: "https://github.com/Rabbit-Company/DockerManager/releases/tag/v99.0.0" };
+		const r = { version: "99.0.0", url: "https://github.com/Rabbit-Company/RabbitHop/releases/tag/v99.0.0" };
 		const first = await alerting.controllerRelease(r, VERSION);
-		expect(first?.title).toBe("DockerManager 99.0.0 is available");
+		expect(first?.title).toBe("RabbitHop 99.0.0 is available");
 		expect(first?.severity).toBe("info");
 		expect(first?.link).toBe("https://ctl/updates");
 		expect(await alerting.controllerRelease(r, VERSION)).toBeNull();

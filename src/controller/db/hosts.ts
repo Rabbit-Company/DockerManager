@@ -1,3 +1,4 @@
+import { DEFAULT_NFS_VERSIONS, isNfsVersion, type NfsVersion } from "../../shared/shares.ts";
 import type { HostFacts } from "../../shared/protocol.ts";
 import { config } from "../config.ts";
 import { hashToken, randomToken, safeEqual } from "../lib/crypto.ts";
@@ -13,6 +14,22 @@ export interface Host {
 	enrolledAt: string | null;
 	lastSeenAt: string | null;
 	createdAt: string;
+	/** RabbitHop may create and delete RAID arrays on this host. */
+	diskManagement: boolean;
+	/** RabbitHop may set up SMB and NFS shares on this host. */
+	fileSharing: boolean;
+	/** NFS versions the host's NFS server offers. */
+	nfsVersions: NfsVersion[];
+	/** RabbitHop starts SMART self-tests of the drives: short weekly, long monthly. */
+	smartTests: boolean;
+	/** Hard drives spin down after this many idle minutes. 0 leaves them as they are. */
+	spindownMinutes: number;
+}
+
+function nfsVersionsOf(value: unknown): NfsVersion[] {
+	if (typeof value !== "string") return [...DEFAULT_NFS_VERSIONS];
+	const list = value.split(",").filter(isNfsVersion);
+	return list.length > 0 ? list : [...DEFAULT_NFS_VERSIONS];
 }
 
 function toHost(row: any): Host {
@@ -33,10 +50,16 @@ function toHost(row: any): Host {
 		enrolledAt: row.enrolled_at ? iso(row.enrolled_at) : null,
 		lastSeenAt: row.last_seen_at ? iso(row.last_seen_at) : null,
 		createdAt: iso(row.created_at),
+		diskManagement: Number(row.disk_management ?? 0) === 1,
+		fileSharing: Number(row.file_sharing ?? 0) === 1,
+		nfsVersions: nfsVersionsOf(row.nfs_versions),
+		smartTests: Number(row.smart_tests ?? 0) === 1,
+		spindownMinutes: Number(row.spindown_minutes ?? 0),
 	};
 }
 
-const columns = () => sql`id, name, hostname, facts, secret_hash, join_token_hash, join_expires_at, enrolled_at, last_seen_at, created_at`;
+const columns = () =>
+	sql`id, name, hostname, facts, secret_hash, join_token_hash, join_expires_at, enrolled_at, last_seen_at, created_at, disk_management, file_sharing, nfs_versions, smart_tests, spindown_minutes`;
 
 export async function listHosts(): Promise<Host[]> {
 	const rows = await sql`SELECT ${columns()} FROM hosts ORDER BY name, id`;

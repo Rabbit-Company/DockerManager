@@ -144,7 +144,7 @@ describe("host pages", () => {
 	test("the install script needs a token and installs a service", () => {
 		const script = installScript("https://ctl.example");
 		expect(script).toContain('URL="https://ctl.example"');
-		expect(script).toContain("systemctl enable dockermanager-agent");
+		expect(script).toContain("systemctl enable rabbithop-agent");
 		expect(script).toContain("Missing --token");
 	});
 });

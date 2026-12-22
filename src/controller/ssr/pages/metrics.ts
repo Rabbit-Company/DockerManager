@@ -40,7 +40,7 @@ export function live(
 	>`;
 }
 
-function rangeRow(path: string, current: Range): SafeHtml {
+export function rangeRow(path: string, current: Range): SafeHtml {
 	return html`<nav class="ranges" aria-label="Time range">
 		${(Object.keys(RANGES) as Range[]).map(
 			(r) =>

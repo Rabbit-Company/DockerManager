@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { APP_NAME, isOlderVersion, VERSION } from "../shared/version.ts";
 
-export const REPOSITORY = "Rabbit-Company/DockerManager";
+export const REPOSITORY = "Rabbit-Company/RabbitHop";
 const LATEST_URL = `https://api.github.com/repos/${REPOSITORY}/releases/latest`;
 const TAG = /^v?(\d+)\.(\d+)\.(\d+)$/;
 
@@ -39,12 +39,12 @@ export type InstallKind = "script" | "docker" | "source";
 
 /** How this controller was installed, to show the matching update command. */
 export function installKind(execPath = process.execPath, inDocker = existsSync("/.dockerenv")): InstallKind {
-	if (execPath === "/usr/local/bin/dockermanager-controller") return "script";
+	if (execPath === "/usr/local/bin/rabbithop-controller") return "script";
 	if (inDocker || execPath === "/app/dist/controller") return "docker";
 	return "source";
 }
 
-/** Asks GitHub for the latest release of DockerManager. Only reads, nothing is downloaded or installed. */
+/** Asks GitHub for the latest release of RabbitHop. Only reads, nothing is downloaded or installed. */
 export class ReleaseCheck {
 	/** Called after a check that found a release newer than this controller. */
 	onNewer: ((release: Release) => void) | null = null;

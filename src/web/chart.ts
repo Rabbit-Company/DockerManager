@@ -6,8 +6,8 @@ import { compactBits, compactBytes, ticks } from "../shared/units.ts";
 
 Chart.register(LineController, LineElement, PointElement, LinearScale, Filler, Tooltip, zoomPlugin);
 
-/** Values are bytes for every kind but percent. A bitrate chart reads them as bits per second. */
-export type ChartKind = "percent" | "bytes" | "rate" | "bitrate";
+/** Values are bytes for every kind but percent and minutes. A bitrate chart reads them as bits per second. */
+export type ChartKind = "percent" | "bytes" | "rate" | "bitrate" | "minutes";
 
 export interface ChartSeries {
 	label: string;
@@ -31,6 +31,8 @@ export interface ChartData {
 	/** How a value reads in the tooltip and the table. */
 	format(value: number | null): string;
 	label: string;
+	/** Spans shaded behind the lines, such as time on battery, in seconds. */
+	bands?: { from: number; to: number }[];
 }
 
 export interface TimeWindow {
@@ -48,6 +50,7 @@ export const MIN_SPAN = 60;
 
 function axisLabel(kind: ChartKind, v: number): string {
 	if (kind === "percent") return `${Number(v.toPrecision(3))}%`;
+	if (kind === "minutes") return `${Number(v.toPrecision(3))} min`;
 	if (kind === "bitrate") return compactBits(v * 8);
 	return kind === "rate" ? `${compactBytes(v)}/s` : compactBytes(v);
 }
@@ -115,6 +118,7 @@ interface Palette {
 	text: string;
 	surface: string;
 	border: string;
+	warn: string;
 }
 
 function palette(): Palette {
@@ -135,6 +139,7 @@ function palette(): Palette {
 		text: v("--text", "#18202b"),
 		surface: v("--surface", "#ffffff"),
 		border: v("--border", "#dde3ea"),
+		warn: v("--warn", "#a16207"),
 	};
 }
 
@@ -210,7 +215,12 @@ export class LineChart {
 		if (!chart) {
 			this.canvas = document.createElement("canvas");
 			this.root.replaceChildren(this.canvas);
-			chart = this.chart = new Chart<"line", Point[]>(this.canvas, { type: "line", data: { datasets }, options: this.options() });
+			chart = this.chart = new Chart<"line", Point[]>(this.canvas, {
+				type: "line",
+				data: { datasets },
+				options: this.options(),
+				plugins: [{ id: "bands", beforeDatasetsDraw: (c) => this.drawBands(c) }],
+			});
 		} else {
 			chart.data.datasets = datasets;
 			chart.options = this.options();
@@ -350,6 +360,23 @@ export class LineChart {
 		};
 	}
 
+	/** Shades the data's bands, clipped to the plot. */
+	private drawBands(chart: Chart): void {
+		const bands = this.data?.bands;
+		const x = chart.scales.x;
+		if (!bands?.length || !x) return;
+		const { top, bottom, left, right } = chart.chartArea;
+		const ctx = chart.ctx;
+		ctx.save();
+		ctx.fillStyle = alpha(this.colors.warn, 0.16);
+		for (const b of bands) {
+			const from = Math.max(left, x.getPixelForValue(b.from));
+			const to = Math.min(right, x.getPixelForValue(b.to));
+			if (to > from) ctx.fillRect(from, top, Math.max(1, to - from), bottom - top);
+		}
+		ctx.restore();
+	}
+
 	/** The window the chart shows: the zoomed one, or the whole range. */
 	private visible(): TimeWindow {
 		const data = this.data!;
@@ -375,13 +402,14 @@ export class LineChart {
 				? Math.max(data.max, peak)
 				: peak > 0
 					? peak * 1.1
-					: data.kind === "percent"
+					: data.kind === "percent" || data.kind === "minutes"
 						? 1
 						: data.kind === "bitrate"
 							? 125
 							: 1024;
 		/** Bit scales step in round Kbps or Mbps, so their ticks are worked out in bits and turned back into bytes. */
-		let values = data.kind === "bitrate" ? ticks(top * 8, "bits").map((v) => v / 8) : ticks(top, data.kind === "percent" ? "number" : "bytes");
+		let values =
+			data.kind === "bitrate" ? ticks(top * 8, "bits").map((v) => v / 8) : ticks(top, data.kind === "percent" || data.kind === "minutes" ? "number" : "bytes");
 		let yMax = values[values.length - 1]!;
 		if (!this.window && data.max && data.max >= peak) {
 			values = values.filter((v) => v <= data.max!);

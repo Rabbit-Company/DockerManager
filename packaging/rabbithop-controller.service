@@ -1,0 +1,22 @@
+[Unit]
+Description=RabbitHop controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=rabbithop
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/rabbithop
+Environment=DATABASE_URL=sqlite:///var/lib/rabbithop/controller.sqlite
+Environment=SECRETS_KEY_FILE=/var/lib/rabbithop/secret.key
+Environment=AGENT_DOWNLOADS=/opt/rabbithop
+Environment=BIND_ADDRESS=127.0.0.1
+EnvironmentFile=/etc/rabbithop/controller.env
+ExecStart=/usr/local/bin/rabbithop-controller
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

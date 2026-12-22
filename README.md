@@ -1,4 +1,4 @@
-# DockerManager
+# RabbitHop
 
 One web interface for every Docker host you run. Install the agent on each server or VM, and the controller shows all hosts, compose projects and containers in one place, live.
 
@@ -9,8 +9,6 @@ One web interface for every Docker host you run. Install the agent on each serve
 ```
 
 Agents connect out to the controller, so hosts behind NAT work and no agent port is opened. The controller keeps the accounts, the hosts, the stacks and the audit log. Agents keep their own credentials, the stack folders and the firewall rules of their host.
-
-DockerManager is young. Try it on hosts you can afford to break before you trust it with production.
 
 ## Features
 
@@ -34,7 +32,12 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 - Zooming into a container's chart shows that container's logs from the same window, read on demand from the host, with a filter and a download as a .log file
 - A zoomed view lives in the page address, so it can be shared, bookmarked or reloaded
 - Image, container, volume and build cache sizes
-- NVMe SMART health and wear, and Linux software RAID state
+- Every disk of a host and what uses it, SMART health of NVMe, SATA and SAS drives, and Linux software RAID state with live rebuild progress
+- Create RAID 0, 1, 5, 6 and 10 arrays from free disks, replace disks, add spares, run checks, import existing arrays and delete them again, with serial number and authenticator confirmation
+- Share folders over SMB and NFS with their own users and passwords, see who is connected, and turn a share into a backup destination for other hosts
+- Time Machine backups for Macs and a recycle bin on SMB shares, and a file browser to list, upload, download, rename and delete files in a share
+- Weekly and monthly SMART self-tests and spin-down of idle hard drives
+- UPS support over the network (NUT, such as UniFi UPS): each host shuts itself down cleanly at its own battery limits, with charge, runtime and load history, a log of power cuts and a hint when the battery wears
 - Network traffic in bits per second (Mbps) like internet providers advertise it, or bytes per second, chosen per user
 
 **Compose stacks**
@@ -70,7 +73,7 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 
 **Alerts**
 
-- Offline hosts, high CPU or memory, full filesystems and ones that will fill up within days, degraded RAID, failing drives, unhealthy or crashed containers, failed backups, deploys and scheduled runs, new image versions
+- Offline hosts, high CPU or memory, full filesystems and ones that will fill up within days, degraded or rebuilding RAID and mismatches found by a check, failing drives and failed self-tests, a UPS on battery, unhealthy or crashed containers, failed backups, deploys and scheduled runs, new image versions
 - Sent to ntfy, Discord, email or a signed webhook
 - CPU, memory and container alerts link to the charts and logs zoomed to five minutes before the trouble started until five minutes after the alert fired
 
@@ -97,7 +100,9 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 - Bun 1.5.0 to build or run from source. Released Linux executables do not need Bun
 - Hosts: Linux with systemd and Docker or Podman. For Podman enable its API socket first: `systemctl enable --now podman.socket`
 - For the firewall: the `nft` tool (package `nftables`), installed on current Debian, Ubuntu, Fedora and RHEL servers
-- For NVMe health: `smartctl` from the `smartmontools` package on each agent host. RAID status comes from the kernel and needs no extra package
+- For drive health: `smartctl` from the `smartmontools` package on each agent host. RAID status comes from the kernel and the disk list from `lsblk`, both already there
+- For creating RAID arrays: `mdadm` and `gdisk`, plus `xfsprogs` for XFS
+- For shares: `samba` for SMB and `nfs-kernel-server` for NFS
 - The controller needs one address both browsers and agents can reach, ideally HTTPS behind a reverse proxy
 
 ## Install
@@ -105,17 +110,17 @@ DockerManager is young. Try it on hosts you can afford to break before you trust
 Run this on the server that should host the controller:
 
 ```bash
-curl -fsSL https://github.com/Rabbit-Company/DockerManager/releases/latest/download/install.sh | sudo sh
+curl -fsSL https://github.com/Rabbit-Company/RabbitHop/releases/latest/download/install.sh | sudo sh
 ```
 
 The script picks the build for x86_64 or ARM64, checks the download against its checksum and installs the controller as a systemd service. It asks for the address browsers and agents will use, then prints the link and the setup token to finish in the browser: choose a username and password and scan the code with an authenticator app. No Bun or Docker is needed.
 
-- Use `https://your.domain` when a reverse proxy serves DockerManager. The controller then listens on `127.0.0.1:3000` for the proxy. With a plain `http://` address it listens on port 3000 of every interface.
+- Use `https://your.domain` when a reverse proxy serves RabbitHop. The controller then listens on `127.0.0.1:3000` for the proxy. With a plain `http://` address it listens on port 3000 of every interface.
 - Skip the question with `curl ... | sudo DOMAIN=https://docker.example.com sh`. Install a given release with `VERSION=v0.1.0`.
 - Run the same command again to update. Your settings are kept.
 - Remove it with `curl ... | sudo sh -s -- --uninstall`. Settings and data stay until you delete them.
 
-Settings live in `/etc/dockermanager/controller.env`, all of them listed in `.env.example`. The database and the encryption key live in `/var/lib/dockermanager`, so back up that folder. Logs: `journalctl -u dockermanager-controller`.
+Settings live in `/etc/rabbithop/controller.env`, all of them listed in `.env.example`. The database and the encryption key live in `/var/lib/rabbithop`, so back up that folder. Logs: `journalctl -u rabbithop-controller`.
 
 `TZ` sets the time zone of backup schedules and job output, and the default time zone of the pages. Each user can pick another in Settings. The installer takes it from the system.
 
@@ -142,7 +147,7 @@ The first start prints a setup token in the log. Open `/setup` and enter it.
 ## Adding a host
 
 1. Click Add host, give it a name.
-2. Run the command shown on the server as root. It downloads the agent binary from the controller, enrolls with the one time token and starts the `dockermanager-agent` service.
+2. Run the command shown on the server as root. It downloads the agent binary from the controller, enrolls with the one time token and starts the `rabbithop-agent` service.
 3. The page switches to the host as soon as the agent connects.
 
 The token works once and expires after an hour. To move an agent to a reinstalled machine, open the host's settings and create a new join command.
@@ -154,7 +159,7 @@ bun run agent enroll --url https://docker.example.com --token dmj_...
 bun run agent
 ```
 
-The agent finds the socket at `/var/run/docker.sock`, `/run/podman/podman.sock` or the rootless Podman socket of the user running it. `CONTAINER_SOCKET` overrides that. Its credentials live in `/etc/dockermanager/agent.json` (mode 600) when run as root.
+The agent finds the socket at `/var/run/docker.sock`, `/run/podman/podman.sock` or the rootless Podman socket of the user running it. `CONTAINER_SOCKET` overrides that. Its credentials live in `/etc/rabbithop/agent.json` (mode 600) when run as root.
 
 If the controller uses a certificate from a private CA, point the agent at it with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`.
 
@@ -164,11 +169,11 @@ Update the controller first, then the agents. An agent older than the controller
 
 ### Controller
 
-Back up `/var/lib/dockermanager`, or the `data` volume with Docker, before you update. Database changes run on their own when the new version starts.
+Back up `/var/lib/rabbithop`, or the `data` volume with Docker, before you update. Database changes run on their own when the new version starts.
 
-The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "DockerManager update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
+The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "RabbitHop update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v0.11.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v1.0.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -188,6 +193,10 @@ It downloads the agent of the controller's version for the host's architecture, 
 
 An agent run from a source checkout updates with `git pull` and a restart of `bun run agent`.
 
+### From DockerManager
+
+RabbitHop was called DockerManager before. Update the controller with the new install command, `curl -fsSL https://github.com/Rabbit-Company/RabbitHop/releases/latest/download/install.sh | sudo sh`: it stops the `dockermanager-controller` service, moves its settings to `/etc/rabbithop` and its data to `/var/lib/rabbithop`, and runs `rabbithop-controller` in its place. Then run the `--update` command above on each host. It moves the agent's enrollment from `/etc/dockermanager` to `/etc/rabbithop` and replaces the `dockermanager-agent` service with `rabbithop-agent`. Stacks stay in `/opt/dockermanager/stacks`, because their compose files and bind mounts use that path, and backups made before keep working. An agent updated with the **Update agent** button runs the new version under its old service name until the command is run.
+
 ## Metrics
 
 The agent samples every 10 seconds, also while the controller is unreachable. It keeps up to two hours of samples and sends them when it reconnects.
@@ -205,7 +214,78 @@ The controller keeps raw samples for 24 hours, minute averages for 14 days and h
 
 ## Storage health
 
-The Storage tab shows each NVMe controller's SMART health, temperature, spare capacity, rated life used, media errors, lifetime writes and power-on hours. It also shows Linux MD RAID member counts and rebuild activity. The agent checks every five minutes. The Alerts page can notify you when a mirror is degraded, SMART reports trouble, drive wear reaches 90% or health cannot be read. Install `smartmontools` on each host and run the agent as root to read the drives. SMART data helps identify trouble but cannot predict every failure, so keep separate backups.
+The Storage tab of a host shows:
+
+- **Disks:** every whole disk with its size, model, serial and stable `/dev/disk/by-id` name, marked as system (it holds `/`, `/boot`, the EFI partition or swap, also through RAID, LVM or encryption), in use (with what uses it) or free.
+- **Software RAID:** each Linux MD array with its level, size, members and their roles (spare, faulty), and the progress, speed and time left of a running sync, rebuild or check. While one runs, the agent reads the progress every 15 seconds.
+- **NVMe drives:** SMART health, temperature, spare capacity, rated life used, media errors, lifetime writes and power-on hours.
+- **SATA and SAS drives:** SMART health, reallocated, pending and uncorrectable sectors, temperature, power-on hours and, for SSDs that report it, rated life used. A spun-down hard drive is left asleep and shows its last reading. Virtual disks and USB bridges without SMART are marked as such, not as faults.
+
+The agent checks every five minutes. The Alerts page can notify you when a mirror is degraded, SMART reports trouble (pending or uncorrectable sectors on SATA and SAS), a drive fails its self-test, SSD wear reaches 90% or health cannot be read. Install `smartmontools` on each host and run the agent as root to read the drives. SMART data helps identify trouble but cannot predict every failure, so keep separate backups.
+
+### Drive care
+
+**Drive care** in a host's Settings tab, for admins:
+
+- **SMART self-tests:** off by default. Turned on, the controller starts a long self-test of each drive every 4 weeks and a short one in the weeks between, between 1 and 5 at night (the controller's time), never while a RAID array resyncs, rebuilds or checks. The drive keeps working during the test; a long one on a large hard drive takes hours. The Storage tab shows each drive's last result and the progress of a running test, and the **Drive self-test failed** alert fires when the newest test found a fault.
+- **Spin-down:** hard drives spin down after 10, 20, 30, 60 or 120 idle minutes, set with `hdparm -S` on spinning SATA and SAS drives only, not SSDs or USB disks. Drives forget the timer when they lose power, so the agent sets it again after a start and on drives it sees for the first time. Install `hdparm` on the host. Anything that reads the disks wakes them, and some drives, like many WD Red, ignore the timer. Setting it back to Never resets drives RabbitHop set before.
+
+### UPS
+
+The **UPS** page lists every UPS with its state, battery charge, runtime left and load. Each UPS is read from a NUT server on the network (port 3493), such as a UniFi UPS, a NAS or a Raspberry Pi with the UPS on USB, or NUT on one of your hosts. Leave the UPS name empty to take the first one the server serves. A username and password are only needed when the server asks for them; they are stored encrypted.
+
+In each host's Settings tab, **Power** picks the UPS that powers the host and when it shuts down on battery, at whichever comes first:
+
+- battery charge at or below a percentage (30% by default),
+- runtime left at or below some minutes (5 by default),
+- minutes on battery (off by default),
+- or always when the UPS reports a low battery or its NUT server forces a shutdown.
+
+Each UPS has its own page with charts of battery charge, runtime left and load from 1 hour to 1 year, with the time on battery shaded, and a log of power cuts: when each started, how long it lasted, the lowest charge and runtime left, and which hosts began to shut down. The controller stores a sample a minute for a month and hourly ones for a year, and records cuts only while it runs; one that took the controller down ends at its last reading. After about 2.5 months of history the page compares the runtime the UPS promises at full charge and the same load with its first weeks, and says when it dropped by a fifth or more, a sign of a wearing battery. The UPS's own estimate is a model, so treat it as a hint. While any UPS runs on battery, the dashboard says so at the top.
+
+The agent reads the UPS itself every 5 seconds, so a host shuts down on time even while the controller is down or runs on a host that is already off. It needs two readings in a row past a limit, then waits 30 seconds in case the power comes back, then runs `systemctl poweroff`. If it loses the UPS during those 30 seconds, it shuts down anyway, as the network may have gone with the power. Give hosts that others depend on, such as a NAS, lower limits so they go last. Nothing powers back on by itself; set each host's BIOS to turn on after a power loss. Nothing has to be installed on the hosts.
+
+### Browsing files
+
+**Files** on a share opens a file browser for admins: list folders, download files, upload files (up to 16 GiB each, streamed through the controller in 1 MiB pieces), create folders, rename and delete. It stays inside the share's folder: the agent resolves every path and refuses ones that lead out of the share, including through symbolic links, and works only while the share's filesystem is mounted. New files and folders belong to the share's owner. An upload never replaces an existing file. With a recycle bin, deleted files go to `.recycle/rabbithop`, keeping their folders. Every change and download is in the audit log.
+
+### Creating and deleting RAID arrays
+
+RabbitHop can create Linux software RAID arrays (mdadm) from free disks and delete them again. It is off for every host until an admin turns on **Disk management** in the host's Settings tab, which asks for a code from the authenticator app.
+
+- **Levels:** RAID 1, 5, 6, 10 and 0, formatted as ext4 or XFS and mounted at a folder you pick, `/srv/<name>` by default.
+- **Free disks only:** a disk with partitions, a filesystem, an array, LVM or a mount is never offered, and neither is any disk the running system uses. The agent reads the disks again right before it changes anything and stops when a disk is not the one that was picked, by serial and size.
+- **Confirmation:** you type the last four characters of each disk's serial number, as printed on its label, and a code from the authenticator app.
+- **What it does:** wipes each disk and gives it one partition, leaving 100 MiB free at the end so a slightly smaller replacement disk still fits. It then creates the array with a write-intent bitmap, makes the filesystem and mounts it. It adds the array to `/etc/fstab` with `nofail`, so a missing array never stops the host from booting, adds it to `mdadm.conf` and updates the boot image. Previous versions of both files are kept next to them with `.rabbithop-backup` at the end. If a step fails, the agent undoes everything, because the disks were empty before.
+- **Deleting:** unmounts the array, stops it, wipes its members and removes its lines from `/etc/fstab` and `mdadm.conf`. You type the array's name and an authenticator code. An array that holds the running system, or has LVM or encryption on top, cannot be deleted from here.
+- **Replacing a disk:** each array has its own page, opened with Manage on the Storage tab, listing members as working, rebuilding, spare or faulty. Replace a working member and the new disk is filled while the old one keeps working, so the array never loses redundancy (`mdadm --replace`). Afterwards the old member shows as faulty and can be removed. Replace a faulty member and it is taken out, and the array rebuilds onto the new disk. The new disk gets the same partitions as a working member's disk, and only free disks large enough are offered.
+- **Spares and missing members:** add a free disk to a degraded array to rebuild it at once, or to a healthy one to keep it as a spare that the array rebuilds onto by itself when a member fails. Faulty and spare members can be removed; their RAID signature is wiped, so the disk shows as free again.
+- **Checks:** start or stop a check of an array, which reads every block and counts mismatches. The Storage tab shows when the last one finished and what it found, also for the monthly check Debian's mdadm package runs. A rebuild is never interrupted.
+- **Importing:** after reinstalling a host, or for an array made by hand, the Storage tab lists arrays that would not come back after a reboot: ones found on the disks but not running, ones not mounted, and ones missing from `/etc/fstab` or `mdadm.conf`. Import starts the array if needed, mounts it at the folder it had before (when RabbitHop made it) or one you pick, and adds what is missing to both files. An array that is mounted already stays where it is. The array needs an ext4, XFS, Btrfs or F2FS filesystem, and an array of the running system is never touched.
+- **Not handled here:** disks that hold partitions of several arrays or of the system, such as a mirror made by the Debian installer. Their layout is not copied from here, so replace those by hand with `sgdisk` and `mdadm`.
+- **Trying it out:** `tests/manual/vm-disks.sh` makes blank disks for a throwaway VM and, inside it, fails members, makes a check find mismatches and makes an array look like one from before a reinstall, with a walk through every step. It refuses to change disks without `DM_DISPOSABLE=1`. It also tests shares from inside the VM: it writes a file over SMB and over NFS and shows who owns it on disk, and it shows the NFS versions the server runs.
+
+### Sharing folders over SMB and NFS
+
+The Shares tab of a host offers its folders to other computers: over SMB for Windows, macOS and Linux, and over NFS for Linux. It is off for every host until an admin turns on **File sharing** in the host's Settings tab, which asks for a code from the authenticator app. RabbitHop installs nothing; install `samba` and `nfs-kernel-server` on the host first, and the Shares tab says which one is missing.
+
+- **Share users:** names and passwords for SMB, kept encrypted in the controller's database. The agent makes a Linux account for each that cannot sign in to the host, and sets its Samba password. Removing a user deletes only accounts RabbitHop made.
+- **Shares:** a name, a folder, and who may use it: share users with read or read and write access over SMB, and addresses, networks or host names over NFS, read only or not. A missing folder is made. NFS has no passwords, so list only machines you trust.
+- **macOS over NFS:** macOS connects from ports above 1023, which the NFS server refuses by default. Turn on **Allow clients on any port** for the share (`insecure` in the export), or mount with `-o resvport` on the Mac.
+- **One owner:** every share has an owner, a regular Linux user of the host. Files written over SMB or NFS belong to that user, whoever connects, so containers running as the same user (often id 1000) can use them.
+- **Arrays that did not mount:** each share remembers the filesystem its folder is on. While that array or disk is not mounted, Samba refuses connections to the share and the NFS server does not export it, also right after a boot before the agent runs. Files never land on the system disk and clients never see an empty folder.
+- **Folder owner:** when an existing folder belongs to another user than the share's owner, writes through the share fail. The Shares tab says so, and **Give to** the owner hands the folder and everything in it to the share's owner (`chown -R`, which never follows symbolic links out of the folder). It runs on in the background, so a big folder does not hold up the page. Use it too after changing a share's owner, as files already there keep their old owner.
+- **NFS versions:** NFSv4 (4.0, 4.1 and 4.2) by default, which needs only port 2049. Turn on NFSv3 for clients that need it, such as Windows and some media players. Linux sets versions for its whole NFS server, not per share, so the choice is per host and also covers exports made by hand; it is written to `nfs.conf` with `nfsconf` (a copy of the previous file is kept) once RabbitHop exports something. Clients of different versions can use the same folder safely, because the kernel keeps their locks in one place.
+- **What it changes on the host:** `/etc/samba/rabbithop.conf`, included from `smb.conf` (a copy of the previous `smb.conf` is kept with `.rabbithop-backup` at the end), and `/etc/exports.d/rabbithop.exports`. Samba checks the new settings with `testparm` first; when it or `exportfs` refuses them, the previous files are put back. Shares added by hand elsewhere in those files are left alone.
+- **Out of date:** the controller keeps the whole setup, so after a reinstall, or a change the host refused, the Shares tab says the host does not have the latest settings and offers to apply them again.
+- **Firewall:** when RabbitHop manages the host's firewall and it drops port 445 (SMB), 2049 (NFS) or, with NFSv3 on, 111, the Shares tab says so.
+- **Connecting:** **Connect** on a share shows what to type on other computers, with the server, share, user and NFS version filled in: the Windows Explorer address and `net use`, the macOS Finder address and NFS mount, Linux mount commands with the packages they need, `/etc/fstab` lines (with `nofail`, `_netdev` and `x-systemd.automount`, so a client still boots when the NAS is away) and a Docker Compose volume. Passwords are never shown; the commands have a placeholder for them.
+- **Time Machine:** turn on **Time Machine** for an SMB share and Macs can back up to it, optionally up to a size limit. It uses Samba's `fruit` module. Macs find the share by themselves when `avahi-daemon` runs on the host; the Shares tab warns when it does not. **Connect** shows the `tmutil` command too.
+- **Recycle bin:** turn on **Recycle bin** for an SMB share and files deleted over SMB go to `.recycle/<user>` in the share, keeping their folders, instead of being gone. The agent removes files older than the days you pick (30 by default) every 6 hours. NFS clients delete for good.
+- **Connected now:** who is connected to which SMB share, from `smbstatus`.
+- **Backups:** **Use for backups** on a share adds a backup destination for it, so other hosts can back up to this one. Over SMB it connects as a share user with write access. Over NFS it adds the hosts that will back up to the share's clients (their names are filled in, and can be changed to addresses) and mounts with the newest NFS version the host offers. An NFS share has to allow writing.
+- **Needs:** the agent running as root, and the packages `mdadm` and `gdisk`, plus `xfsprogs` for XFS. The Storage tab says what is missing.
+- Every change is in the audit log. The output of each run streams to the browser and the last one is kept until the controller restarts.
 
 ## Container console
 
@@ -223,7 +303,7 @@ The Images tab offers **Remove** for images that no container uses, including un
 The System tab of a host lists operating system packages that can be upgraded, with security updates first on apt hosts. The agent looks every six hours without changing anything; Check now refreshes the package lists first. Upgrade all installs everything without prompts (apt keeps your changed config files), and the output streams to the browser. Hosts with updates or a pending reboot also show on the Updates page.
 
 - Supported: apt, dnf, yum, zypper, pacman (`checkupdates` from `pacman-contrib` is used when installed) and apk
-- Upgrades run in their own systemd unit, `dockermanager-system-upgrade`, so a restart of the agent or of Docker during the upgrade does not cut it off. Its output is also kept in `/var/log/dockermanager/system-upgrade.log`
+- Upgrades run in their own systemd unit, `rabbithop-system-upgrade`, so a restart of the agent or of Docker during the upgrade does not cut it off. Its output is also kept in `/var/log/rabbithop/system-upgrade.log`
 - The tab says when a reboot is needed (Debian and Ubuntu's `/var/run/reboot-required`, `needs-restarting -r`, `zypper needs-rebooting`, or a replaced kernel) and has a Reboot button that asks first
 - Upgrading and rebooting need the agent to run as root, as the installed service does
 
@@ -231,7 +311,7 @@ The System tab of a host lists operating system packages that can be upgraded, w
 
 A stack is a compose project the controller manages. Each save of the compose file or the .env file creates a new version, and a deploy sends the current version to the agent, which:
 
-1. writes `compose.yaml` and `.env` (mode 600) to `/opt/dockermanager/stacks/<name>/`, or for an adopted stack back to the folder it came from,
+1. writes `compose.yaml` and `.env` (mode 600) to `/opt/rabbithop/stacks/<name>/`, or for an adopted stack back to the folder it came from,
 2. runs `docker compose config --quiet`, the full check,
 3. runs `docker compose up --detach --remove-orphans`.
 
@@ -284,9 +364,9 @@ The agent streams each item through `tar`, gzip and AES-256-GCM encryption strai
 Each destination has its own random 256 bit key, stored encrypted on the controller. Every file gets a key derived from it with HKDF and a random salt, and is cut into 1 MiB frames whose nonce numbers them and marks the last one, so a changed, reordered or truncated file fails to decrypt. **Save the recovery key** the destination shows when it is created. With it, a backup can be read without the controller:
 
 ```bash
-dockermanager-agent decrypt --key <recovery key> volume-shop_data-1a2b3c4d.tar.gz.dmbak | tar -xz -C /restore/here
-dockermanager-agent decrypt --key <recovery key> dump-db.gz.dmbak | gunzip > db.sql
-dockermanager-agent decrypt --key <recovery key> sqlite-state.db-12345678.db.gz.dmbak | gunzip > state.db
+rabbithop-agent decrypt --key <recovery key> volume-shop_data-1a2b3c4d.tar.gz.dmbak | tar -xz -C /restore/here
+rabbithop-agent decrypt --key <recovery key> dump-db.gz.dmbak | gunzip > db.sql
+rabbithop-agent decrypt --key <recovery key> sqlite-state.db-12345678.db.gz.dmbak | gunzip > state.db
 ```
 
 In "stop the containers" mode the database dumps and SQLite snapshots run first, then the containers of the stack stop, the folders are saved and the containers start again, also when the backup fails. "Keep them running" has no downtime but folders and files that change while they are read can be inconsistent, so select the separate dump or SQLite snapshot for a live database.
@@ -299,7 +379,7 @@ Each backup is a full copy. That keeps restores simple and independent of other 
 
 ## Transfer between hosts
 
-Open a stack and choose **Transfer**. Pick another online host and a backup destination both hosts can reach. DockerManager checks the target and that both hosts can reach the destination, stops the source, backs up the stack files and named volumes, verifies and restores them on the target, then starts the target and waits for its healthchecks. It then removes the stopped source containers without removing their volumes or stack files. This prevents a restart policy from starting the old copy after a host reboot. To check the new copy before anything is removed, choose **Keep the old containers stopped**. Remove the old stack later with **Take it down first** checked. Services with `restart: always` start again when the old host reboots, even when stopped, so the Transfer page warns about them. If a step fails, DockerManager stops the target and tries to restart the source. The backup is kept either way.
+Open a stack and choose **Transfer**. Pick another online host and a backup destination both hosts can reach. RabbitHop checks the target and that both hosts can reach the destination, stops the source, backs up the stack files and named volumes, verifies and restores them on the target, then starts the target and waits for its healthchecks. It then removes the stopped source containers without removing their volumes or stack files. This prevents a restart policy from starting the old copy after a host reboot. To check the new copy before anything is removed, choose **Keep the old containers stopped**. Remove the old stack later with **Take it down first** checked. Services with `restart: always` start again when the old host reboots, even when stopped, so the Transfer page warns about them. If a step fails, RabbitHop stops the target and tries to restart the source. The backup is kept either way.
 
 After a successful transfer the backup plan belongs to the stack on the new host, so scheduled backups follow the data, and the update settings of each service are copied. The old stack stays listed with a link to the new copy. Deploying, starting or restarting it is refused, so two copies never run at once. Remove it when the old volumes are no longer needed.
 
@@ -309,21 +389,31 @@ Database files in a named volume are included while the database container is st
 
 Every 30 seconds the controller looks at what the agents report. A condition has to hold for the rule's minutes before it fires, and the channels hear about it once when it starts and once when it clears:
 
-| Rule                                   | Default                                                                           |
-| -------------------------------------- | --------------------------------------------------------------------------------- |
-| Host offline                           | 2 minutes without the agent                                                       |
-| Host CPU or memory high                | above 90% for 10 minutes                                                          |
-| Filesystem almost full                 | above 90%                                                                         |
-| Filesystem fills up soon               | full within 7 days at the growth of the last week, once there is a day of history |
-| Container unhealthy                    | failing healthcheck for 2 minutes                                                 |
-| Container restarting                   | restarting for 1 minute                                                           |
-| Container crashed                      | a container of a deployed stack exited with an error, not stopped by a signal     |
-| Container near its memory limit        | above 95% of its own limit for 5 minutes                                          |
-| Backup failed, deploy or update failed | once per run                                                                      |
-| Scheduled run failed                   | once per run                                                                      |
-| Image update available                 | once per new version                                                              |
-| DockerManager update available         | once per new release                                                              |
-| Firewall rules undone                  | when new rules were not kept in time                                              |
+| Rule                                   | Default                                                                                                        |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Host offline                           | 2 minutes without the agent                                                                                    |
+| Host CPU or memory high                | above 90% for 10 minutes                                                                                       |
+| Filesystem almost full                 | above 90%                                                                                                      |
+| Filesystem fills up soon               | full within 7 days at the growth of the last week, once there is a day of history                              |
+| Software RAID degraded                 | an array is missing a member                                                                                   |
+| Software RAID rebuilding               | an array rebuilds onto a new or spare disk, resolved when it is done                                           |
+| Software RAID check found mismatches   | the last check of an array found mismatched blocks                                                             |
+| Drive health                           | SMART failure; NVMe critical warning, low spare or media errors; SATA and SAS pending or uncorrectable sectors |
+| SSD life used                          | 90% of rated endurance                                                                                         |
+| Drive health unavailable               | SMART data cannot be read                                                                                      |
+| Drive self-test failed                 | the newest SMART self-test of a drive found a fault                                                            |
+| UPS on battery                         | the power went out and a UPS runs on its battery                                                               |
+| UPS battery low                        | a UPS on battery reports a low battery, or its NUT server forces a shutdown                                    |
+| UPS cannot be read                     | the controller, or a host the UPS powers, cannot read the UPS for 2 minutes                                    |
+| Container unhealthy                    | failing healthcheck for 2 minutes                                                                              |
+| Container restarting                   | restarting for 1 minute                                                                                        |
+| Container crashed                      | a container of a deployed stack exited with an error, not stopped by a signal                                  |
+| Container near its memory limit        | above 95% of its own limit for 5 minutes                                                                       |
+| Backup failed, deploy or update failed | once per run                                                                                                   |
+| Scheduled run failed                   | once per run                                                                                                   |
+| Image update available                 | once per new version                                                                                           |
+| RabbitHop update available             | once per new release                                                                                           |
+| Firewall rules undone                  | when new rules were not kept in time                                                                           |
 
 Each rule can be turned off, given another threshold or duration, and sent to some channels only, on the Alerts page. Alerts of a host whose agent is offline stay open, because there is no data to say they are over. Right after the controller starts, offline hosts are reported only after 3 minutes, so agents have time to reconnect.
 
@@ -332,7 +422,7 @@ Channels:
 - **ntfy** on ntfy.sh or your own server, with priority and a link to the page. On ntfy.sh anyone who knows the topic can read it, so pick a long topic or use an access token.
 - **Discord** through a channel webhook.
 - **Email** through your SMTP server, with STARTTLS, TLS or neither.
-- **Webhook**: a JSON POST with `event` (`alert.firing`, `alert.resolved`, `alert.event`, `alert.test`) and `alert` (`rule`, `severity`, `title`, `detail`, `link`, `host`, `at`). The header `X-DockerManager-Signature: sha256=<hex>` is the HMAC-SHA256 of the body with the channel's secret, so a receiver can check it came from here.
+- **Webhook**: a JSON POST with `event` (`alert.firing`, `alert.resolved`, `alert.event`, `alert.test`) and `alert` (`rule`, `severity`, `title`, `detail`, `link`, `host`, `at`). The header `X-RabbitHop-Signature: sha256=<hex>` is the HMAC-SHA256 of the body with the channel's secret, so a receiver can check it came from here.
 
 Channel settings are stored encrypted. The header shows how many alerts fire, on every page.
 
@@ -353,7 +443,7 @@ Before anything is applied, the tab shows every published port and every program
 
 How it works on the host:
 
-- The agent writes one table, `inet dockermanager`, with an input chain for the host and a forward chain for published ports, for IPv4 and IPv6 at once. The whole table is replaced in one `nft -f` transaction, so rules nft refuses change nothing.
+- The agent writes one table, `inet rabbithop`, with an input chain for the host and a forward chain for published ports, for IPv4 and IPv6 at once. The whole table is replaced in one `nft -f` transaction, so rules nft refuses change nothing.
 - Tables of other programs stay as they are. Every packet passes each table and a drop in any of them is final, so a block here holds with Docker on iptables or on nftables, with Podman, ufw or firewalld. An allow here does not open what another table blocks.
 - Container rules match connections Docker or Podman translated to a container (`ct status dnat`) by the port they were made to (`ct original proto-dst`), so traffic between containers is never touched.
 - Applied rules are pending for 90 seconds. Keep them on the page, or they undo themselves, also when the agent restarts in between, and the alert "Firewall rules undone" tells you. If a rule cuts you off, wait and the previous rules come back.

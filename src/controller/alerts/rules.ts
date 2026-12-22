@@ -7,7 +7,13 @@ export type RuleId =
 	| "disk_full"
 	| "disk_filling"
 	| "raid_degraded"
+	| "raid_rebuilding"
+	| "raid_check_mismatch"
 	| "nvme_health"
+	| "drive_selftest"
+	| "ups_on_battery"
+	| "ups_low_battery"
+	| "ups_unreachable"
 	| "nvme_wear"
 	| "nvme_unavailable"
 	| "container_unhealthy"
@@ -54,17 +60,65 @@ export const RULES: RuleDefinition[] = [
 	},
 	{ id: "raid_degraded", label: "Software RAID degraded", help: "A Linux MD array is missing a member.", severity: "critical", threshold: null, minutes: 0 },
 	{
+		id: "raid_rebuilding",
+		label: "Software RAID rebuilding",
+		help: "A Linux MD array is rebuilding onto a new or spare disk. Resolves when the rebuild ends. A new RAID 5 or 6 array also starts this way.",
+		severity: "info",
+		threshold: null,
+		minutes: 0,
+	},
+	{
+		id: "raid_check_mismatch",
+		label: "Software RAID check found mismatches",
+		help: "The last check of a Linux MD array found blocks whose copies or parity do not match. Resolves when a later check finds none.",
+		severity: "warning",
+		threshold: null,
+		minutes: 0,
+	},
+	{
 		id: "nvme_health",
-		label: "NVMe drive health",
-		help: "SMART failure, critical warning, low spare or media errors.",
+		label: "Drive health",
+		help: "SMART failure; on NVMe a critical warning, low spare or media errors; on SATA and SAS pending or uncorrectable sectors.",
 		severity: "critical",
 		threshold: null,
 		minutes: 0,
 	},
-	{ id: "nvme_wear", label: "NVMe life used", help: "The drive has used this share of its rated endurance.", severity: "warning", threshold: 90, minutes: 0 },
+	{
+		id: "drive_selftest",
+		label: "Drive self-test failed",
+		help: "The newest SMART self-test of a drive found a fault. Replace the drive. Resolves when a later test passes.",
+		severity: "critical",
+		threshold: null,
+		minutes: 0,
+	},
+	{
+		id: "ups_on_battery",
+		label: "UPS on battery",
+		help: "The power went out and a UPS runs on its battery.",
+		severity: "warning",
+		threshold: null,
+		minutes: 0,
+	},
+	{
+		id: "ups_low_battery",
+		label: "UPS battery low",
+		help: "A UPS on battery reports a low battery, or its NUT server forces a shutdown. Hosts it powers shut down at their own limits.",
+		severity: "critical",
+		threshold: null,
+		minutes: 0,
+	},
+	{
+		id: "ups_unreachable",
+		label: "UPS cannot be read",
+		help: "The controller, or a host that the UPS powers, cannot read the UPS from its NUT server. A host that cannot read it cannot shut down on time.",
+		severity: "warning",
+		threshold: null,
+		minutes: 2,
+	},
+	{ id: "nvme_wear", label: "SSD life used", help: "The drive has used this share of its rated endurance.", severity: "warning", threshold: 90, minutes: 0 },
 	{
 		id: "nvme_unavailable",
-		label: "NVMe health unavailable",
+		label: "Drive health unavailable",
 		help: "The agent cannot read SMART data from one or more drives.",
 		severity: "warning",
 		threshold: null,
@@ -115,7 +169,7 @@ export const RULES: RuleDefinition[] = [
 	},
 	{
 		id: "controller_update",
-		label: "DockerManager update available",
+		label: "RabbitHop update available",
 		help: "Once for each new release of the controller.",
 		severity: "info",
 		threshold: null,

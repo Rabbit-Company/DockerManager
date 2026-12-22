@@ -1,3 +1,5 @@
+import type { SelfTestState } from "../../shared/protocol.ts";
+import type { UpsStatus } from "../ups.ts";
 import { bytes, cpuShare, percent } from "../../shared/units.ts";
 import { ALERT_SPAN_HOURS, forecast, trendOf, untilFull, type Trend } from "../forecasts.ts";
 import { raisesAlerts } from "../db/filesystems.ts";
@@ -13,7 +15,7 @@ import { setFiring } from "./state.ts";
 export interface Condition {
 	rule: RuleId;
 	target: string;
-	hostId: number;
+	hostId: number | null;
 	title: string;
 	detail: string | null;
 	link: string | null;
@@ -22,7 +24,15 @@ export interface Condition {
 /** Offline hosts are not reported until agents had time to reconnect after the controller started. */
 const STARTUP_GRACE_MS = 3 * 60_000;
 const IGNORED_EXIT = new Set([0, 137, 143]);
-const STORAGE_RULES = new Set<RuleId>(["raid_degraded", "nvme_health", "nvme_wear", "nvme_unavailable"]);
+const STORAGE_RULES = new Set<RuleId>([
+	"raid_degraded",
+	"raid_rebuilding",
+	"raid_check_mismatch",
+	"nvme_health",
+	"drive_selftest",
+	"nvme_wear",
+	"nvme_unavailable",
+]);
 const STORAGE_FRESH_MS = 20 * 60_000;
 /** Rules whose link opens the charts, and for a container its logs, zoomed to when the trouble started and fired. */
 const WINDOWED_RULES = new Set<RuleId>(["host_cpu", "host_memory", "container_memory", "container_unhealthy", "container_restarting", "container_failed"]);
@@ -40,7 +50,7 @@ export function windowLink(link: string, from: number, to: number): string {
 export function conditions(input: {
 	hosts: Host[];
 	online: (id: number) => boolean;
-	hub: Pick<Hub, "snapshot" | "latest"> & Partial<Pick<Hub, "storage" | "system">>;
+	hub: Pick<Hub, "snapshot" | "latest"> & Partial<Pick<Hub, "storage" | "system" | "ups">>;
 	settings: Map<RuleId, RuleSetting>;
 	deployedProjects: Map<number, Set<string>>;
 	now: number;
@@ -50,9 +60,26 @@ export function conditions(input: {
 	filesystemAlerts?: (hostId: number, mount: string) => boolean;
 	/** The growth trend of a filesystem, worked out in the background. */
 	trend?: (hostId: number, mount: string) => Trend | null;
+	/** Every UPS the controller reads. */
+	ups?: UpsStatus[];
 }): Condition[] {
 	const out: Condition[] = [];
 	const on = (rule: RuleId) => (input.settings.get(rule) ?? defaultSetting(rule)).enabled;
+	for (const ups of input.ups ?? []) {
+		const target = `ups:${ups.id}`;
+		const link = input.link("/ups");
+		if (ups.error && on("ups_unreachable"))
+			out.push({ rule: "ups_unreachable", target, hostId: null, title: `UPS ${ups.name} cannot be read`, detail: ups.error, link });
+		const r = ups.reading;
+		if (ups.error || !r?.onBattery) continue;
+		const left = [r.charge === null ? null : `${r.charge}% charge`, r.runtimeSeconds === null ? null : `about ${Math.round(r.runtimeSeconds / 60)} min left`]
+			.filter(Boolean)
+			.join(", ");
+		if (on("ups_on_battery"))
+			out.push({ rule: "ups_on_battery", target, hostId: null, title: `UPS ${ups.name} on battery`, detail: left || (r.model ?? ""), link });
+		if (on("ups_low_battery") && (r.lowBattery || r.forcedShutdown))
+			out.push({ rule: "ups_low_battery", target, hostId: null, title: `UPS ${ups.name} battery low`, detail: left, link });
+	}
 	const threshold = (rule: RuleId) => input.settings.get(rule)?.threshold ?? RULE[rule].threshold ?? 0;
 	for (const host of input.hosts) {
 		if (!host.enrolled) continue;
@@ -101,22 +128,65 @@ export function conditions(input: {
 					link,
 				});
 		}
+		const power = input.hub.ups?.(host.id);
+		if (power?.error && on("ups_unreachable"))
+			out.push({
+				rule: "ups_unreachable",
+				target: `ups-host:${host.id}`,
+				hostId: host.id,
+				title: `${host.name} cannot read UPS ${power.label}`,
+				detail: `${power.error} It cannot shut down on time while this lasts.`,
+				link: input.link(`/hosts/${host.id}?tab=settings`),
+			});
 		const sample = input.hub.latest(host.id);
 		const storage = input.hub.storage?.(host.id);
 		if (storage && input.now - storage.takenAt < STORAGE_FRESH_MS) {
 			const link = input.link(`/hosts/${host.id}?tab=storage`);
-			if (on("nvme_unavailable") && storage.drives.some((drive) => drive.error))
+			const ata = storage.ata ?? [];
+			const selfTest = (drive: { device: string; model: string | null; selfTest?: SelfTestState | null }, target: string) => {
+				const last = drive.selfTest?.last;
+				if (on("drive_selftest") && last?.result === "failed")
+					out.push({
+						rule: "drive_selftest",
+						target,
+						hostId: host.id,
+						title: `${host.name}: ${drive.device} failed its ${last.kind === "other" ? "" : `${last.kind} `}self-test`,
+						detail: [drive.model, last.powerOnHours === null ? null : `at ${last.powerOnHours} power-on hours`].filter(Boolean).join(", "),
+						link,
+					});
+			};
+			const unreadable = [...storage.drives.filter((drive) => drive.error), ...ata.filter((drive) => drive.smart === "error")];
+			if (on("nvme_unavailable") && unreadable.length > 0)
 				out.push({
 					rule: "nvme_unavailable",
 					target: `host:${host.id}`,
 					hostId: host.id,
-					title: `${host.name}: NVMe health cannot be read`,
-					detail: storage.drives
-						.filter((drive) => drive.error)
-						.map((drive) => `${drive.device}: ${drive.error}`)
-						.join(", "),
+					title: `${host.name}: drive health cannot be read`,
+					detail: unreadable.map((drive) => `${drive.device}: ${drive.error}`).join(", "),
 					link,
 				});
+			for (const drive of ata) {
+				if (drive.smart !== "ok") continue;
+				const problems: string[] = [];
+				if (drive.passed === false) problems.push("SMART health failed");
+				if ((drive.pending ?? 0) > 0) problems.push(`${drive.pending} pending sectors`);
+				if ((drive.uncorrectable ?? 0) > 0) problems.push(`${drive.uncorrectable} uncorrectable sectors`);
+				const target = `drive:${host.id}:${drive.serial ?? drive.device}`;
+				if (on("nvme_health") && problems.length > 0) {
+					if ((drive.reallocated ?? 0) > 0) problems.push(`${drive.reallocated} reallocated sectors`);
+					out.push({ rule: "nvme_health", target, hostId: host.id, title: `${host.name}: ${drive.device} needs attention`, detail: problems.join(", "), link });
+				}
+				if (on("nvme_wear") && drive.usedPercent !== null && drive.usedPercent >= threshold("nvme_wear"))
+					out.push({
+						rule: "nvme_wear",
+						target,
+						hostId: host.id,
+						title: `${host.name}: ${drive.device} has used ${drive.usedPercent}% of its rated life`,
+						detail: drive.model,
+						link,
+					});
+				selfTest(drive, target);
+			}
 			for (const drive of storage.drives) {
 				if (drive.error) continue;
 				const problems: string[] = [];
@@ -137,6 +207,7 @@ export function conditions(input: {
 						detail: drive.model,
 						link,
 					});
+				selfTest(drive, target);
 			}
 			if (on("raid_degraded"))
 				for (const array of storage.arrays)
@@ -149,6 +220,29 @@ export function conditions(input: {
 							detail: `${array.degraded} of ${array.raidDisks ?? "unknown"} members missing. ${array.members.join(", ")}`,
 							link,
 						});
+			for (const array of storage.arrays) {
+				const label = array.name ?? array.device;
+				if (on("raid_rebuilding") && array.syncAction === "recover")
+					out.push({
+						rule: "raid_rebuilding",
+						target: `raid:${host.id}:${array.device}`,
+						hostId: host.id,
+						title: `${host.name}: ${label} is rebuilding`,
+						detail: typeof array.secondsLeft === "number" ? `About ${Math.max(1, Math.round(array.secondsLeft / 60))} minutes left.` : null,
+						link,
+					});
+				const mismatches = array.lastCheck?.mismatches ?? 0;
+				if (on("raid_check_mismatch") && mismatches > 0)
+					out.push({
+						rule: "raid_check_mismatch",
+						target: `raid:${host.id}:${array.name ?? array.device}`,
+						hostId: host.id,
+						title: `${host.name}: the check of ${label} found ${mismatches} mismatched ${mismatches === 1 ? "block" : "blocks"}`,
+						detail:
+							"Run another check. If the count stays, look at the drives' health; on RAID 1 and 10 a small count can come from swap or files changed during the check.",
+						link,
+					});
+			}
 		}
 		const h = sample?.host;
 		if (h) {
@@ -233,6 +327,8 @@ export function conditions(input: {
 }
 
 export class Alerting {
+	/** Every UPS the controller reads, set once the watcher runs. */
+	upsStatus: () => UpsStatus[] = () => [];
 	private readonly since = new Map<string, number>();
 	private running = false;
 
@@ -271,6 +367,7 @@ export class Alerting {
 				link: (p) => this.link(p),
 				filesystemAlerts: raisesAlerts,
 				trend: trendOf,
+				ups: this.upsStatus(),
 			});
 			const seen = new Set<string>();
 			const active = new Map<string, Condition>();
@@ -396,7 +493,7 @@ export class Alerting {
 			{
 				target: `controller:${release.version}`,
 				hostId: null,
-				title: `DockerManager ${release.version} is available`,
+				title: `RabbitHop ${release.version} is available`,
 				detail: `The controller runs ${current}. Update the controller first, then the agents.`,
 				link: this.link("/updates"),
 			},

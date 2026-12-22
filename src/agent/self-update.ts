@@ -41,7 +41,7 @@ export function currentEnv(): SelfUpdateEnv {
  */
 export async function selfUpdate(input: SelfUpdateInput, env: SelfUpdateEnv = currentEnv()): Promise<{ version: string }> {
 	if (!env.compiled) throw new Error("This agent runs from a source checkout. Update it with git pull and restart it.");
-	if (!env.underSystemd) throw new Error("This agent does not run as the dockermanager-agent service, so nothing would start it again. Update it by hand.");
+	if (!env.underSystemd) throw new Error("This agent does not run as the rabbithop-agent service, so nothing would start it again. Update it by hand.");
 	const expected = input.sha256[env.arch];
 	if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)) throw new Error(`The controller has no agent build for ${env.arch}.`);
 	if (!/^\d+\.\d+\.\d+[\w.-]*$/.test(input.version)) throw new Error("Unknown version.");

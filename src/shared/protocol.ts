@@ -1,3 +1,6 @@
+import type { FileList } from "./files.ts";
+import type { PowerConfig, PowerState } from "./ups.ts";
+
 export const PROTOCOL_VERSION = 1;
 
 export type Runtime = "docker" | "podman";
@@ -248,6 +251,29 @@ export interface Methods {
 	"system.check": { params: { refresh: boolean }; result: SystemReport };
 	"system.upgrade": { params: { stream: string }; result: { ok: true } };
 	"system.reboot": { params: Record<string, never>; result: { ok: true } };
+	/** Partitions the disks, creates the array and its filesystem, and mounts it for good. The stream's end carries a CreatedArray. */
+	"disks.create": { params: import("./raid.ts").CreateArrayParams & { stream: string }; result: { ok: true } };
+	/** Unmounts, stops and wipes an array that does not hold the system. The stream's end carries a DeletedArray. */
+	"disks.delete": { params: import("./raid.ts").DeleteArrayParams & { stream: string }; result: { ok: true } };
+	/** Replaces, adds or removes a member of an array. Output streams; the end has no result. */
+	"disks.member": { params: import("./raid.ts").MemberParams & { stream: string }; result: { ok: true } };
+	/** Assembles an array if needed, mounts it and makes it permanent. The stream's end carries an ImportedArray. */
+	"disks.import": { params: import("./raid.ts").ImportParams & { stream: string }; result: { ok: true } };
+	/** Starts or stops a check of an array, which reads every block and counts mismatches. */
+	"shares.inspect": { params: { shares: { name: string; path: string; mount: string }[] }; result: import("./shares.ts").SharesStatus };
+	"files.list": { params: { share: string; path: string }; result: FileList };
+	"files.read": { params: { share: string; path: string; offset: number; length: number }; result: { data: string; size: number; eof: boolean } };
+	"files.write": { params: { share: string; path: string; upload: string; offset: number; data: string; done: boolean }; result: { size: number } };
+	"files.abort": { params: { upload: string }; result: { ok: true } };
+	"files.mkdir": { params: { share: string; path: string }; result: { ok: true } };
+	"files.rename": { params: { share: string; path: string; name: string }; result: { ok: true } };
+	"files.delete": { params: { share: string; path: string }; result: { recycled: boolean } };
+	"ups.configure": { params: { config: PowerConfig | null }; result: { ok: true } };
+	"disks.spindown": { params: { minutes: number }; result: { ok: true } };
+	"smart.test": { params: { device: string; kind: "short" | "long" }; result: { ok: true } };
+	"shares.owner": { params: { path: string; mount: string; owner: string }; result: { started: true } };
+	"shares.apply": { params: import("./shares.ts").SharesConfig; result: import("./shares.ts").AppliedShares };
+	"disks.check": { params: { device: string; action: import("./raid.ts").CheckAction }; result: { ok: true } };
 	"stack.run": {
 		params: StackFilesParams & {
 			stream: string;
@@ -319,6 +345,16 @@ export interface DiskUsage {
 	buildCache: number;
 }
 
+/** The idle times a host can spin its hard drives down after. 0 leaves the drives as they are. */
+export const SPINDOWN_MINUTES = [0, 10, 20, 30, 60, 120] as const;
+
+/** A drive's built-in self-test: the newest finished one, and how far one running now is. */
+export interface SelfTestState {
+	last: { kind: "short" | "long" | "other"; result: "passed" | "failed" | "aborted"; powerOnHours: number | null } | null;
+	/** Percent done of a test that runs now, or null. */
+	running: number | null;
+}
+
 export interface NvmeDrive {
 	device: string;
 	model: string | null;
@@ -334,7 +370,60 @@ export interface NvmeDrive {
 	errorLogEntries: number | null;
 	powerOnHours: number | null;
 	dataWrittenBytes: number | null;
+	/** Missing from agents that do not read the self-test log. */
+	selfTest?: SelfTestState | null;
 	error: string | null;
+}
+
+/** A SATA or SAS drive, read with smartctl. */
+export interface AtaDrive {
+	device: string;
+	model: string | null;
+	serial: string | null;
+	capacityBytes: number | null;
+	/** From the reported rotation rate. Null when the drive does not say. */
+	kind: "hdd" | "ssd" | null;
+	transport: "sata" | "sas" | null;
+	/** "unsupported" for virtual disks and USB bridges that do not pass SMART through: not a fault. */
+	smart: "ok" | "unsupported" | "error";
+	/** The drive was spun down, so it was left alone and the values are from the last reading while it was awake. */
+	asleep: boolean;
+	passed: boolean | null;
+	temperatureC: number | null;
+	powerOnHours: number | null;
+	reallocated: number | null;
+	pending: number | null;
+	uncorrectable: number | null;
+	/** Rated endurance used, from the device statistics of SSDs that report it. */
+	usedPercent: number | null;
+	selfTest?: SelfTestState | null;
+	error: string | null;
+}
+
+/** A whole disk on the host and whether anything uses it. */
+export interface BlockDisk {
+	name: string;
+	path: string;
+	/** A stable /dev/disk/by-id path. /dev/sdX names can change between boots. */
+	byId: string | null;
+	sizeBytes: number;
+	model: string | null;
+	serial: string | null;
+	transport: string | null;
+	rotational: boolean;
+	removable: boolean;
+	readOnly: boolean;
+	/** "system" holds the running system, "in-use" holds anything else, "free" holds nothing. */
+	status: "system" | "in-use" | "free";
+	/** Why it is not free, such as "holds /" or "member of md0". */
+	reasons: string[];
+}
+
+export interface MdMember {
+	name: string;
+	/** From the kernel, such as "in_sync", "faulty", "spare" or "in_sync,write_mostly". */
+	state: string;
+	slot: number | null;
 }
 
 export interface MdArray {
@@ -345,6 +434,39 @@ export interface MdArray {
 	degraded: number | null;
 	syncAction: string;
 	members: string[];
+	/** Fields below come from agents 0.12.0 and later. */
+	/** The name from /dev/md/<name>, when the array has one. */
+	name?: string | null;
+	sizeBytes?: number | null;
+	memberStates?: MdMember[];
+	/** Share of the running resync, rebuild or check that is done, from 0 to 1. */
+	progress?: number | null;
+	speedBytes?: number | null;
+	secondsLeft?: number | null;
+	/** Blocks that did not match in the last check. */
+	mismatches?: number | null;
+	/** Where the array, or anything on it, is mounted. */
+	mounts?: string[];
+	/** It holds /, /boot, swap or another place the running system needs. */
+	system?: boolean;
+	/** LVM, encryption and other layers on top of it. */
+	layers?: string[];
+	/** The last check the agent saw finish. */
+	lastCheck?: { at: number; mismatches: number | null } | null;
+	/** The array's own UUID, as mdadm prints it. */
+	uuid?: string | null;
+	/** The filesystem on the array, such as ext4, or null when it holds none. */
+	filesystem?: string | null;
+	/** Whether the array comes back after a reboot: listed in mdadm.conf and mounted from /etc/fstab. */
+	persistent?: { mdadmConf: boolean; fstab: boolean } | null;
+}
+
+/** An array whose members are on this host's disks but which is not running, as after a reinstall. */
+export interface DormantArray {
+	uuid: string;
+	name: string | null;
+	level: string | null;
+	devices: string[];
 }
 
 export type PackageManager = "apt" | "dnf" | "yum" | "zypper" | "pacman" | "apk";
@@ -378,6 +500,24 @@ export interface StorageReport {
 	smartctl: "ok" | "missing" | "error";
 	drives: NvmeDrive[];
 	arrays: MdArray[];
+	/** Agents 0.12.0 and later. */
+	ata?: AtaDrive[];
+	disks?: BlockDisk[];
+	inventoryError?: string | null;
+	/** Whether this agent can create and delete arrays. Agents 0.12.0 and later. */
+	management?: DiskManagement;
+	/** Arrays found on the disks that are not running. */
+	dormant?: DormantArray[];
+}
+
+export interface DiskManagement {
+	root: boolean;
+	/** Packages to install first, for ext4. */
+	missing: string[];
+	/** XFS needs xfsprogs on top. */
+	xfs: boolean;
+	/** A create or delete runs right now. */
+	busy: boolean;
 }
 
 export type AgentMessage =
@@ -392,6 +532,7 @@ export type AgentMessage =
 	| { type: "disk"; disk: DiskUsage }
 	| { type: "storage"; storage: StorageReport }
 	| { type: "system"; system: SystemReport }
+	| { type: "ups"; ups: PowerState | null }
 	| { type: "firewall"; event: "reverted" | "restored" | "error"; detail: string }
 	| { type: "ping" };
 
@@ -414,7 +555,7 @@ export function consoleSize(cols: unknown, rows: unknown): { cols: number; rows:
 	return { cols: c, rows: r };
 }
 
-const AGENT_TYPES = new Set(["hello", "snapshot", "event", "res", "stream", "stream.end", "metrics", "disk", "storage", "system", "firewall", "ping"]);
+const AGENT_TYPES = new Set(["hello", "snapshot", "event", "res", "stream", "stream.end", "metrics", "disk", "storage", "system", "ups", "firewall", "ping"]);
 const CONTROLLER_TYPES = new Set(["req", "pong", "welcome", "stream.input", "stream.resize"]);
 
 function parse(raw: string | Buffer, types: Set<string>): Record<string, unknown> | null {
@@ -465,6 +606,14 @@ export function parseAgentMessage(raw: string | Buffer): AgentMessage | null {
 		case "storage":
 			if (typeof message.storage !== "object" || message.storage === null) return null;
 			if (!Array.isArray((message.storage as StorageReport).drives) || !Array.isArray((message.storage as StorageReport).arrays)) return null;
+			for (const key of ["ata", "disks"] as const) {
+				const list = (message.storage as StorageReport)[key];
+				if (list !== undefined && (!Array.isArray(list) || list.length > 1000)) return null;
+			}
+			break;
+		case "ups":
+			if (typeof message.ups !== "object") return null;
+			if (message.ups !== null && typeof (message.ups as PowerState).label !== "string") return null;
 			break;
 		case "system":
 			if (typeof message.system !== "object" || message.system === null) return null;

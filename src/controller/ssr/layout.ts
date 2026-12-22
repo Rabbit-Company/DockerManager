@@ -26,7 +26,7 @@ export interface TreeHost {
 	projects: { name: string; stackId: number | null; containers: { id: string; name: string; state: string }[] }[];
 }
 
-export type Section = "alerts" | "updates" | "backups" | "audit" | "settings";
+export type Section = "alerts" | "updates" | "backups" | "ups" | "audit" | "settings";
 
 export interface ShellOptions {
 	title: string;
@@ -144,6 +144,7 @@ const ICONS = {
 	alerts: "M10 3a4.5 4.5 0 0 0-4.5 4.5v2.8L4 13.5h12l-1.5-3.2V7.5A4.5 4.5 0 0 0 10 3zM8.3 16a1.8 1.8 0 0 0 3.4 0",
 	updates: "M4.5 9.5a5.5 5.5 0 0 1 9.6-3.4l1.4 1.4M15.5 4v3.5H12M15.5 10.5a5.5 5.5 0 0 1-9.6 3.4l-1.4-1.4M4.5 16v-3.5H8",
 	backups: "M3.5 4.5h13v3.5h-13zM4.5 8v7.5h11V8M8 11h4",
+	ups: "M3 6.5h12v7H3zM15 8.5h2v3h-2M9.5 7.5L7.5 10.5h3l-2 2.5",
 	audit: "M5.5 3h6.5l3 3v11h-9.5zM8 9.5h5M8 12.5h5M8 15h3",
 } as const;
 
@@ -157,6 +158,7 @@ const SECTIONS: [Exclude<Section, "settings">, string, string][] = [
 	["alerts", "/alerts", "Alerts"],
 	["updates", "/updates", "Updates"],
 	["backups", "/backups", "Backups"],
+	["ups", "/ups", "UPS"],
 	["audit", "/audit", "Audit log"],
 ];
 

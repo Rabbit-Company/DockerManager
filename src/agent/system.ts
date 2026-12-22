@@ -10,12 +10,12 @@ export interface CommandResult {
 }
 
 /** Runs a command with a plain C locale, so the output can be parsed, and gives up after the timeout. */
-export type SystemExec = (cmd: string[], options?: { timeoutMs?: number; env?: Record<string, string> }) => Promise<CommandResult>;
+export type SystemExec = (cmd: string[], options?: { timeoutMs?: number; env?: Record<string, string>; input?: string }) => Promise<CommandResult>;
 
 export const execCommand: SystemExec = async (cmd, options = {}) => {
 	try {
 		const proc = Bun.spawn(cmd, {
-			stdin: "ignore",
+			stdin: options.input === undefined ? "ignore" : new Response(options.input),
 			stdout: "pipe",
 			stderr: "pipe",
 			env: { ...process.env, LC_ALL: "C", LANG: "C", ...options.env },
@@ -116,7 +116,7 @@ export interface SystemOptions {
 	now?: () => number;
 }
 
-const UNIT = "dockermanager-system-upgrade";
+const UNIT = "rabbithop-system-upgrade";
 
 /**
  * Lists and installs operating system package updates and reboots the host.
@@ -139,8 +139,8 @@ export class SystemPackages {
 		this.which = options.which ?? Bun.which;
 		this.isRoot = options.isRoot ?? process.getuid?.() === 0;
 		this.exists = options.exists ?? existsSync;
-		this.logFile = options.logFile ?? "/var/log/dockermanager/system-upgrade.log";
-		this.statusFile = options.statusFile ?? "/run/dockermanager/system-upgrade.status";
+		this.logFile = options.logFile ?? "/var/log/rabbithop/system-upgrade.log";
+		this.statusFile = options.statusFile ?? "/run/rabbithop/system-upgrade.status";
 		this.now = options.now ?? Date.now;
 	}
 

@@ -1,4 +1,10 @@
 import type { Web } from "@rabbit-company/web";
+import type { ShareOperations } from "../../shares.ts";
+import { sharesBody } from "./shares.ts";
+import { powerPanelFor } from "./ups.ts";
+import { listUpsDevices } from "../../db/ups.ts";
+import { upsStrip } from "../../ssr/pages/ups.ts";
+import type { UpsWatcher } from "../../ups.ts";
 import { CONTAINER_ACTIONS, type ContainerAction, type ContainerDetail } from "../../../shared/protocol.ts";
 import { checkHostName, isContainerRef, isImageId } from "../../../shared/validate.ts";
 import { checkCsrf, clientIp, field, formData, NO_STORE, page, redirect, safeNext, type Auth } from "../../auth.ts";
@@ -91,7 +97,15 @@ function failure(err: unknown): string {
 	return `The agent reported: ${(err as Error).message}`;
 }
 
-export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firewall: FirewallManager, system: SystemUpdates): void {
+export function hostRoutes(
+	app: Web<AppState>,
+	hub: Hub,
+	updates: Updates,
+	firewall: FirewallManager,
+	system: SystemUpdates,
+	shares: ShareOperations,
+	upsWatcher?: UpsWatcher,
+): void {
 	async function scheduledStacks(stacks: Stack[]): Promise<Map<number, boolean>> {
 		const out = new Map<number, boolean>();
 		for (const stack of stacks) {
@@ -118,7 +132,8 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 		const views = hosts.map((h) => hostView(hub, h));
 		const available = [...(await updateCounts(await listAllStacks())).values()].reduce<number>((a, b) => a + (b ?? 0), 0);
 		const actions = html`<a class="button primary" href="/hosts/new">Add host</a>`;
-		return render(hub, auth, { title: "Datacenter", watch: ["hosts", "metrics"], actions }, overviewPage(views, available));
+		const ups = (await listUpsDevices()).map((d) => ({ id: d.id, name: d.name, status: upsWatcher?.get(d.id) ?? null }));
+		return render(hub, auth, { title: "Datacenter", watch: ["hosts", "metrics"], actions }, html`${upsStrip(ups)}${overviewPage(views, available)}`);
 	});
 
 	app.get("/hosts/new", async (ctx) => {
@@ -203,14 +218,17 @@ export function hostRoutes(app: Web<AppState>, hub: Hub, updates: Updates, firew
 				window: charts.window,
 				stacks: new Map(stacks.map((s) => [s.name, s.id])),
 				updateCommand: agentUpdateCommand(),
+				settings: tab === "settings" ? await powerPanelFor(hub, host, auth) : undefined,
 				body:
 					tab === "stacks"
 						? stacksTab(hostView(hub, host), stacks, auth.session.csrf, await updateCounts(stacks), await scheduledStacks(stacks))
 						: tab === "firewall"
 							? await firewallBody(hub, firewall, host.id, auth.session.csrf)
-							: tab === "system"
-								? systemBody(hub, system, hostView(hub, host), auth.session.csrf)
-								: undefined,
+							: tab === "shares"
+								? await sharesBody(hub, shares, host, auth)
+								: tab === "system"
+									? systemBody(hub, system, hostView(hub, host), auth.session.csrf)
+									: undefined,
 			}),
 		);
 	});
