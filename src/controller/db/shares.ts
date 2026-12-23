@@ -68,6 +68,12 @@ export async function listShares(hostId: number): Promise<Share[]> {
 	return rows.map(toShare);
 }
 
+/** A share and the host it is on, for jobs that start from a share alone, such as scheduled backups. */
+export async function findShare(id: number): Promise<{ hostId: number; share: Share } | null> {
+	const [r] = await sql`SELECT * FROM shares WHERE id = ${id}`;
+	return r ? { hostId: Number(r.host_id), share: toShare(r) } : null;
+}
+
 export async function getShare(hostId: number, id: number): Promise<Share | null> {
 	const [r] = await sql`SELECT * FROM shares WHERE host_id = ${hostId} AND id = ${id}`;
 	return r ? toShare(r) : null;

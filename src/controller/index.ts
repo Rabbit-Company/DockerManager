@@ -44,6 +44,9 @@ import { countFiring, pruneAlerts } from "./db/alerts.ts";
 import { listAllStacks } from "./db/stacks.ts";
 import { backupRoutes } from "./routes/web/backups.ts";
 import { interruptRunningBackups } from "./db/backups.ts";
+import { interruptRunningShareBackups } from "./db/share-backups.ts";
+import { shareBackupRoutes } from "./routes/web/share-backups.ts";
+import { ShareBackups } from "./share-backups.ts";
 import { assets, FAVICON } from "./ssr/assets.ts";
 import { errorPage } from "./ssr/pages/account.ts";
 import type { AppMiddleware, AppState } from "./types.ts";
@@ -118,10 +121,11 @@ export function createHub(publish: (topic: string, data: string) => void = () =>
 }
 
 /** Lets failed deploys and backups and new update offers raise alerts. */
-export function connectAlerts(alerting: Alerting, deployments: Deployments, backups: Backups, updates: Updates): void {
+export function connectAlerts(alerting: Alerting, deployments: Deployments, backups: Backups, updates: Updates, shareBackups?: ShareBackups): void {
 	const failed = (what: string) => (err: Error) => logger.warn(`Alert for ${what} failed: ${err.message}`);
 	deployments.onFinished = (run) => void alerting.deployFinished(run).catch(failed("a deploy"));
 	backups.onFinished = (run) => void alerting.backupFinished(run).catch(failed("a backup"));
+	if (shareBackups) shareBackups.onFinished = (run) => void alerting.shareBackupFinished(run).catch(failed("a share backup"));
 	updates.onChecked = () =>
 		void (async () => {
 			const offers = [];
@@ -151,9 +155,10 @@ export function createApp(
 	disks: DiskOperations = new DiskOperations(hub),
 	shares: ShareOperations = new ShareOperations(hub),
 	ups: UpsWatcher = new UpsWatcher(hub),
+	shareBackups: ShareBackups = new ShareBackups(hub),
 ): Web<AppState> {
 	firewall.onReverted = (hostId, detail) => void alerting.firewallReverted(hostId, detail).catch(() => {});
-	connectAlerts(alerting, deployments, backups, updates);
+	connectAlerts(alerting, deployments, backups, updates, shareBackups);
 	const app = new Web<AppState>();
 	app.use(displayScope());
 	app.use(ipExtract(config.server.trustProxy));
@@ -219,6 +224,7 @@ export function createApp(
 	updateRoutes(app, hub, updates);
 	systemRoutes(app, hub, system);
 	diskRoutes(app, hub, disks);
+	shareBackupRoutes(app, hub, shareBackups);
 	shareRoutes(app, hub, shares);
 	upsRoutes(app, hub, ups);
 	fileRoutes(app, hub);
@@ -241,7 +247,7 @@ if (import.meta.main) {
 	await connect();
 	await migrate();
 	await loadFilesystemSettings();
-	const interrupted = (await interruptRunningDeploys()) + (await interruptRunningBackups());
+	const interrupted = (await interruptRunningDeploys()) + (await interruptRunningBackups()) + (await interruptRunningShareBackups());
 	if (interrupted > 0) logger.warn(`Marked ${interrupted} job(s) as interrupted, the controller stopped while they ran`);
 	let server: { publish(topic: string, data: string): unknown } | null = null;
 	const store = createStore();
@@ -254,7 +260,8 @@ if (import.meta.main) {
 	const scheduledRuns = new ScheduledRuns(hub, deployments);
 	setFiring(await countFiring());
 	const upsWatcher = new UpsWatcher(hub);
-	const app = createApp(hub, deployments, updates, backups, alerting, undefined, undefined, scheduledRuns, undefined, undefined, upsWatcher);
+	const shareBackups = new ShareBackups(hub);
+	const app = createApp(hub, deployments, updates, backups, alerting, undefined, undefined, scheduledRuns, undefined, undefined, upsWatcher, shareBackups);
 	server = await app.listen({
 		port: config.server.port,
 		hostname: config.server.hostname,
@@ -289,6 +296,7 @@ if (import.meta.main) {
 		setInterval(() => void store.rollup().catch(failed("Metrics rollup")), 60_000),
 		setInterval(() => void store.prune().catch(failed("Metrics cleanup")), 3_600_000),
 		setInterval(() => void backups.tick().catch(failed("Scheduled backups")), 60_000),
+		setInterval(() => void shareBackups.tick().catch(failed("Scheduled share backups")), 60_000),
 		setInterval(() => void alerting.evaluate().catch(failed("Alert check")), 30_000),
 		setInterval(() => void pruneAlerts().catch(failed("Alert cleanup")), 86_400_000),
 		setInterval(() => {

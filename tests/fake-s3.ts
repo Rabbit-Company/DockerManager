@@ -3,6 +3,8 @@ export class FakeS3 {
 	objects = new Map<string, Uint8Array>();
 	private uploads = new Map<string, Map<number, Uint8Array>>();
 	requests: string[] = [];
+	/** Keys per list page, to test listings that span several pages. */
+	pageSize = 1000;
 	private server: ReturnType<typeof Bun.serve>;
 
 	constructor(readonly bucket = "backups") {
@@ -26,10 +28,14 @@ export class FakeS3 {
 		const q = url.searchParams;
 		if (req.method === "GET" && key === "" && q.get("list-type") === "2") {
 			const prefix = q.get("prefix") ?? "";
-			const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+			const all = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+			const start = Number(q.get("continuation-token") ?? 0);
+			const keys = all.slice(start, start + this.pageSize);
+			const more = start + keys.length < all.length;
 			const items = keys.map((k) => `<Contents><Key>${k}</Key><Size>${this.objects.get(k)!.length}</Size><ETag>"x"</ETag></Contents>`).join("");
+			const next = more ? `<NextContinuationToken>${start + keys.length}</NextContinuationToken>` : "";
 			return new Response(
-				`<?xml version="1.0"?><ListBucketResult><Name>${bucket}</Name><Prefix>${prefix}</Prefix><KeyCount>${keys.length}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${items}</ListBucketResult>`,
+				`<?xml version="1.0"?><ListBucketResult><Name>${bucket}</Name><Prefix>${prefix}</Prefix><KeyCount>${keys.length}</KeyCount><MaxKeys>${this.pageSize}</MaxKeys><IsTruncated>${more}</IsTruncated>${next}${items}</ListBucketResult>`,
 				{
 					headers: { "Content-Type": "application/xml" },
 				},

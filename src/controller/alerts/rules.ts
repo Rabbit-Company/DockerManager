@@ -142,7 +142,14 @@ export const RULES: RuleDefinition[] = [
 		threshold: 95,
 		minutes: 5,
 	},
-	{ id: "backup_failed", label: "Backup failed", help: "Scheduled and manual backups.", severity: "critical", threshold: null, minutes: null },
+	{
+		id: "backup_failed",
+		label: "Backup failed",
+		help: "Scheduled and manual backups of stacks and shares.",
+		severity: "critical",
+		threshold: null,
+		minutes: null,
+	},
 	{
 		id: "deploy_failed",
 		label: "Deploy or update failed",

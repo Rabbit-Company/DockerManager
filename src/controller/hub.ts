@@ -382,7 +382,19 @@ export class Hub {
 
 	/** Starts a job on a host whose output streams back, such as a backup or a restore. */
 	async runJob<
-		M extends "backup.run" | "backup.restore" | "backup.verify" | "system.upgrade" | "disks.create" | "disks.delete" | "disks.member" | "disks.import",
+		M extends
+			| "backup.run"
+			| "backup.restore"
+			| "backup.verify"
+			| "sharebackup.run"
+			| "sharebackup.restore"
+			| "sharebackup.verify"
+			| "sharebackup.prune"
+			| "system.upgrade"
+			| "disks.create"
+			| "disks.delete"
+			| "disks.member"
+			| "disks.import",
 	>(hostId: number, method: M, params: Omit<Methods[M]["params"], "stream">, sink: StreamSink): Promise<void> {
 		const stream = randomToken(12);
 		this.streams.set(stream, { hostId, sink });

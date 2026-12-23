@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize, relative } from "node:path";
 import type { DestinationConfig } from "../../shared/protocol.ts";
@@ -14,9 +14,19 @@ export interface Store {
 	writer(key: string): Promise<StoreWriter>;
 	read(key: string): ReadableStream<Uint8Array>;
 	list(prefix: string): Promise<{ key: string; size: number }[]>;
+	/** Like list, without sizes, which is quicker for a folder of many files. */
+	keys(prefix: string): Promise<string[]>;
+	/** Writes one small object whole. It appears complete or not at all. */
+	put(key: string, data: Uint8Array): Promise<void>;
+	get(key: string): Promise<Uint8Array>;
+	/** Deletes one object. A missing one is not an error. */
+	delete(key: string): Promise<void>;
 	remove(prefix: string): Promise<void>;
 	close(): Promise<void>;
 }
+
+/** Most list pages a store reads, 1000 keys each. A listing that would go past it fails rather than miss keys. */
+const MAX_LIST_PAGES = 100_000;
 
 /** Keys are built by the controller from plain names, this keeps them inside the store. */
 export function safeKey(key: string): string {
@@ -78,6 +88,48 @@ export class FileStore implements Store {
 		return out.sort((a, b) => a.key.localeCompare(b.key));
 	}
 
+	async keys(prefix: string): Promise<string[]> {
+		const out: string[] = [];
+		const walk = async (dir: string) => {
+			let entries;
+			try {
+				entries = await readdir(dir, { withFileTypes: true });
+			} catch {
+				return;
+			}
+			for (const e of entries) {
+				const full = join(dir, e.name);
+				if (e.isDirectory()) await walk(full);
+				else if (e.isFile() && !e.name.endsWith(".partial")) out.push(relative(this.root, full));
+			}
+		};
+		await walk(this.path(prefix));
+		return out.sort();
+	}
+
+	async put(key: string, data: Uint8Array): Promise<void> {
+		const target = this.path(key);
+		const temp = `${target}.${randomSuffix()}.partial`;
+		await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+		try {
+			await writeFile(temp, data, { mode: 0o600 });
+			await rename(temp, target);
+		} catch (err) {
+			await rm(temp, { force: true });
+			throw err;
+		}
+	}
+
+	async get(key: string): Promise<Uint8Array> {
+		return new Uint8Array(await Bun.file(this.path(key)).arrayBuffer());
+	}
+
+	async delete(key: string): Promise<void> {
+		await unlink(this.path(key)).catch((err: NodeJS.ErrnoException) => {
+			if (err.code !== "ENOENT") throw err;
+		});
+	}
+
 	async remove(prefix: string): Promise<void> {
 		const target = this.path(prefix);
 		if (normalize(target) === normalize(this.root)) throw new Error("Refusing to delete the whole backup folder.");
@@ -86,6 +138,8 @@ export class FileStore implements Store {
 
 	async close(): Promise<void> {}
 }
+
+const randomSuffix = () => Math.random().toString(36).slice(2, 10);
 
 export class S3Store implements Store {
 	private readonly client: Bun.S3Client;
@@ -136,13 +190,30 @@ export class S3Store implements Store {
 		const strip = full.length - safeKey(prefix).length;
 		const out: { key: string; size: number }[] = [];
 		let continuationToken: string | undefined;
-		for (let page = 0; page < 100; page++) {
+		for (let page = 0; ; page++) {
+			if (page >= MAX_LIST_PAGES) throw new Error(`The destination holds more than ${MAX_LIST_PAGES * 1000} objects under ${prefix}.`);
 			const result = await this.client.list({ prefix: full, continuationToken });
 			for (const o of result.contents ?? []) out.push({ key: o.key.slice(strip), size: o.size ?? 0 });
 			if (!result.isTruncated || !result.nextContinuationToken) break;
 			continuationToken = result.nextContinuationToken;
 		}
 		return out;
+	}
+
+	async keys(prefix: string): Promise<string[]> {
+		return (await this.list(prefix)).map((o) => o.key).sort();
+	}
+
+	async put(key: string, data: Uint8Array): Promise<void> {
+		await this.client.write(this.key(key), data);
+	}
+
+	async get(key: string): Promise<Uint8Array> {
+		return new Uint8Array(await this.client.file(this.key(key)).arrayBuffer());
+	}
+
+	async delete(key: string): Promise<void> {
+		await this.client.delete(this.key(key));
 	}
 
 	async remove(prefix: string): Promise<void> {
@@ -222,6 +293,22 @@ export class MountedStore implements Store {
 
 	list(prefix: string) {
 		return this.store().list(prefix);
+	}
+
+	keys(prefix: string) {
+		return this.store().keys(prefix);
+	}
+
+	put(key: string, data: Uint8Array) {
+		return this.store().put(key, data);
+	}
+
+	get(key: string) {
+		return this.store().get(key);
+	}
+
+	delete(key: string) {
+		return this.store().delete(key);
 	}
 
 	remove(prefix: string) {

@@ -199,6 +199,40 @@ export interface BackupTarget {
 	set: string;
 }
 
+/** Where the incremental backups of one share live: a folder of a destination holding its pieces and snapshots. */
+export interface ShareRepoTarget {
+	destination: DestinationConfig;
+	key: string;
+	repo: string;
+}
+
+export interface ShareBackupResult {
+	/** File name of the new snapshot in the repository. */
+	snapshot: string;
+	files: number;
+	dirs: number;
+	links: number;
+	/** Size of every file in the snapshot. */
+	bytes: number;
+	/** Data that was not stored before. */
+	newBytes: number;
+	/** What the new data took up, compressed and encrypted. */
+	stored: number;
+	newChunks: number;
+	/** Files that changed while they were read. */
+	changed: number;
+	/** Entries left out, such as sockets or another filesystem mounted inside. */
+	skipped: number;
+}
+
+export interface SnapshotListEntry {
+	name: string;
+	type: "dir" | "file" | "link";
+	size: number;
+	/** Milliseconds. */
+	mtime: number;
+}
+
 /** How a log window read ended. Earliest is Docker's time of the oldest kept line, sent only when the window was empty. */
 export interface LogWindowResult {
 	lines: number;
@@ -240,6 +274,14 @@ export interface Methods {
 	"backup.verify": { params: BackupTarget & { stream: string }; result: { ok: true } };
 	"backup.delete": { params: Omit<BackupTarget, "key">; result: { ok: true } };
 	"backup.test": { params: { destination: DestinationConfig }; result: { ok: true; note: string } };
+	"sharebackup.run": { params: ShareRepoTarget & { stream: string; share: string; excludeRecycle: boolean }; result: ShareBackupResult };
+	"sharebackup.restore": {
+		params: ShareRepoTarget & { stream: string; share: string; snapshot: string; path: string; target: string };
+		result: { files: number; bytes: number };
+	};
+	"sharebackup.verify": { params: ShareRepoTarget & { stream: string; snapshot: string; full: boolean }; result: { chunks: number } };
+	"sharebackup.prune": { params: ShareRepoTarget & { stream: string; remove: string[] }; result: { snapshots: number; chunks: number; freed: number } };
+	"sharebackup.browse": { params: ShareRepoTarget & { snapshot: string; path: string }; result: { entries: SnapshotListEntry[]; truncated: boolean } };
 	"firewall.inspect": {
 		params: Record<string, never>;
 		result: { backend: FirewallBackend; state: FirewallState; listeners: Listener[]; hits: Record<string, number> };

@@ -125,11 +125,15 @@ export async function updateDestination(id: number, name: string, config: Destin
 export async function destinationInUse(id: number): Promise<{ plans: number; backups: number }> {
 	const [p] = await sql`SELECT COUNT(*) AS n FROM backup_plans WHERE destination_id = ${id}`;
 	const [b] = await sql`SELECT COUNT(*) AS n FROM backups WHERE destination_id = ${id} AND deleted_at IS NULL`;
-	return { plans: Number(p.n), backups: Number(b.n) };
+	// Share backups count too: their plans, and their snapshots that still exist.
+	const [sp] = await sql`SELECT COUNT(*) AS n FROM share_backup_plans WHERE destination_id = ${id}`;
+	const [sb] = await sql`SELECT COUNT(*) AS n FROM share_backups WHERE destination_id = ${id} AND deleted_at IS NULL AND status = 'ok'`;
+	return { plans: Number(p.n) + Number(sp.n), backups: Number(b.n) + Number(sb.n) };
 }
 
 export async function deleteDestination(id: number): Promise<void> {
 	await sql`DELETE FROM backups WHERE destination_id = ${id} AND deleted_at IS NOT NULL`;
+	await sql`DELETE FROM share_backups WHERE destination_id = ${id} AND (deleted_at IS NOT NULL OR status <> 'ok')`;
 	await sql`DELETE FROM backup_destinations WHERE id = ${id}`;
 }
 

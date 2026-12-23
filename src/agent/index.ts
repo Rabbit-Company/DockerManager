@@ -32,6 +32,9 @@ Usage:
   agent enroll --url <controller> --token <join token>   connect this host to a controller
   agent run                                              run the agent (the default)
   agent decrypt --key <recovery key> <file>              write a backup file decrypted to stdout, a gzip tar or dump
+  agent snapshots --key <recovery key> --repo <folder>   list the share snapshots in a copy of a repository folder
+  agent restore-share --key <recovery key> --repo <folder> --to <empty folder> [--snapshot <name>] [--path <file or folder>]
+                                                         restore a share snapshot from a copy of a repository folder, the newest by default
   agent version
 
 Environment:
@@ -165,7 +168,16 @@ if (keyOption >= 0 && /^[-_A-Za-z0-9]{43}$/.test(args[keyOption + 1] ?? "")) arg
 const { positionals, values } = parseArgs({
 	args,
 	allowPositionals: true,
-	options: { url: { type: "string" }, token: { type: "string" }, key: { type: "string" }, help: { type: "boolean", short: "h" } },
+	options: {
+		url: { type: "string" },
+		token: { type: "string" },
+		key: { type: "string" },
+		repo: { type: "string" },
+		to: { type: "string" },
+		snapshot: { type: "string" },
+		path: { type: "string" },
+		help: { type: "boolean", short: "h" },
+	},
 });
 const command = positionals[0] ?? "run";
 
@@ -190,6 +202,41 @@ if (values.help || command === "help") {
 	const { decryptStream } = await import("./backup/crypto.ts");
 	try {
 		await Bun.write(Bun.stdout, new Response(Bun.file(file).stream().pipeThrough(decryptStream(values.key))));
+	} catch (err) {
+		console.error(`[agent] ${(err as Error).message}`);
+		process.exit(1);
+	}
+} else if (command === "snapshots" || command === "restore-share") {
+	if (!values.key || !values.repo || (command === "restore-share" && !values.to)) {
+		console.error(USAGE);
+		process.exit(2);
+	}
+	const { FileStore } = await import("./backup/stores.ts");
+	const { describeSnapshots, listSnapshots, restoreFolder } = await import("./backup/repo.ts");
+	const { resolve } = await import("node:path");
+	const { bytes } = await import("../shared/units.ts");
+	// The repository folder is read as it is, for example after copying it down from S3 with rclone or the aws command.
+	const store = new FileStore(resolve(values.repo));
+	try {
+		if (command === "snapshots") {
+			for (const s of await describeSnapshots(store, values.key, ""))
+				console.log(`${s.name}  ${s.header.created}  ${s.header.share}  ${s.trailer.files} file(s), ${bytes(s.trailer.bytes)}`);
+		} else {
+			const snapshot = values.snapshot ?? (await listSnapshots(store, "")).at(-1);
+			if (!snapshot) throw new Error(`No snapshot found in ${values.repo}/snapshots.`);
+			await restoreFolder(
+				{
+					destination: { kind: "local", path: resolve(values.repo) },
+					key: values.key,
+					repo: "",
+					snapshot,
+					path: values.path ?? "",
+					target: resolve(values.to!),
+				},
+				(text) => process.stdout.write(text),
+				async () => store,
+			);
+		}
 	} catch (err) {
 		console.error(`[agent] ${(err as Error).message}`);
 		process.exit(1);

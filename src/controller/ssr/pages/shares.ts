@@ -187,6 +187,7 @@ export function sharesTab(input: SharesTabInput): SafeHtml {
 												<div class="actions">
 													<a class="button small" href="/hosts/${input.hostId}/shares/${share.id}/connect">Connect</a>
 													${input.admin ? html`<a class="button small" href="/hosts/${input.hostId}/shares/${share.id}/files">Files</a>` : ""}
+													<a class="button small" href="/hosts/${input.hostId}/shares/${share.id}/backups">Backups</a>
 													${input.admin ? html`<a class="button small" href="/hosts/${input.hostId}/shares/${share.id}">Edit</a>` : ""}
 												</div>
 											</td>

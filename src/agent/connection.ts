@@ -30,8 +30,10 @@ import { readListeners, type Firewall } from "./firewall.ts";
 import { parseRules, formatRule, type FirewallPolicy } from "../shared/firewall.ts";
 import type { RunParams, StackAction, StackService } from "./stacks.ts";
 import { deleteBackup, listItems, restoreBackup, runBackup, testDestination, verifyBackup, type BackupRuntime } from "./backup/runner.ts";
+import { backupFolder, browseSnapshot, ownerOf, pruneRepo, restoreFolder, safeRelative, verifySnapshot } from "./backup/repo.ts";
 import type { BackupItem, BackupMode, DestinationConfig, Listener } from "../shared/protocol.ts";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import type { AgentState } from "./state.ts";
 
 const HEARTBEAT_MS = 15_000;
@@ -76,6 +78,15 @@ function checkPolicyShape(raw: unknown): FirewallPolicy | null {
 		containerDefault: p.containerDefault === "drop" ? "drop" : "accept",
 		sshPort: ssh,
 	};
+}
+
+/** The destination, key and repository folder of a share backup request. */
+function repoTarget(params: Record<string, unknown>): { destination: DestinationConfig; key: string; repo: string } {
+	const repo = typeof params.repo === "string" ? params.repo : "";
+	if (!/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(repo) || repo.split("/").some((part) => part === "." || part === ".."))
+		throw new Error("Bad repository folder.");
+	if (typeof params.destination !== "object" || params.destination === null) throw new Error("Missing destination.");
+	return { destination: params.destination as DestinationConfig, key: String(params.key ?? ""), repo };
 }
 
 function streamId(value: unknown): string {
@@ -131,6 +142,7 @@ export class AgentSession {
 	/** Replaces this binary. Replaceable for tests. */
 	selfUpdate: (input: SelfUpdateInput) => Promise<{ version: string }> = (input) => selfUpdate(input);
 	consoleIdleMs = CONSOLE_IDLE_MS;
+	private readonly repoJobs = new Set<string>();
 
 	constructor(
 		private readonly state: AgentState,
@@ -149,6 +161,23 @@ export class AgentSession {
 		private readonly ups: UpsMonitor | null = null,
 		private readonly files: FileBrowser | null = null,
 	) {}
+
+	/**
+	 * Runs one job on a share's backup folder at a time. The controller has its own lock, but it lets go when the agent
+	 * drops off while the job goes on here; a deletion started then must not remove pieces a running backup still adds.
+	 */
+	private repoJob(repo: string, stream: string, task: (push: (text: string) => void) => Promise<unknown>): void {
+		if (this.repoJobs.has(repo)) throw new Error("A backup, restore or check of this share is still running on the host. Try again when it ends.");
+		this.repoJobs.add(repo);
+		this.pipe(stream, task, () => this.repoJobs.delete(repo));
+	}
+
+	/** The folder of a share this host serves, while its filesystem is mounted. Backups never read other folders. */
+	private async sharedFolder(path: unknown): Promise<string> {
+		const share = typeof path === "string" ? await this.requireShares().servedFolder(path) : null;
+		if (!share) throw new Error("This folder is not shared here, or its filesystem is not mounted.");
+		return share.path;
+	}
 
 	private requireFiles(): FileBrowser {
 		if (!this.files) throw new Error("This agent does not browse files.");
@@ -444,6 +473,50 @@ export class AgentSession {
 				return { ok: true };
 			case "backup.test":
 				return { ok: true, note: await testDestination(params.destination as DestinationConfig) };
+			case "sharebackup.run": {
+				const stream = streamId(params.stream);
+				const target = repoTarget(params);
+				const root = await this.sharedFolder(params.share);
+				const input = { ...target, root, share: String(params.share), host: hostname(), excludeRecycle: params.excludeRecycle !== false };
+				this.repoJob(target.repo, stream, (push) => backupFolder(input, push));
+				return { ok: true };
+			}
+			case "sharebackup.restore": {
+				const stream = streamId(params.stream);
+				const target = repoTarget(params);
+				// A folder name is made inside the share, an absolute path anywhere on the host. Only the first needs the share:
+				// the second is how files come back when the share's disk is gone.
+				const raw = String(params.target ?? "");
+				if (!raw.startsWith("/") && (!safeRelative(raw) || raw.includes("/"))) throw new Error("Name the restore folder without slashes.");
+				const root = raw.startsWith("/") ? await this.sharedFolder(params.share).catch(() => null) : await this.sharedFolder(params.share);
+				const folder = raw.startsWith("/") ? raw : join(root!, raw);
+				// A folder made inside the share belongs to the share's owner, like everything else in it.
+				const inside = root !== null && (folder === root || folder.startsWith(`${root}/`));
+				const input = {
+					...target,
+					snapshot: String(params.snapshot ?? ""),
+					path: String(params.path ?? ""),
+					target: folder,
+					owner: inside ? await ownerOf(root) : undefined,
+				};
+				this.repoJob(target.repo, stream, (push) => restoreFolder(input, push));
+				return { ok: true };
+			}
+			case "sharebackup.verify": {
+				const stream = streamId(params.stream);
+				const input = { ...repoTarget(params), snapshot: String(params.snapshot ?? ""), full: params.full === true };
+				this.repoJob(input.repo, stream, (push) => verifySnapshot(input, push));
+				return { ok: true };
+			}
+			case "sharebackup.prune": {
+				const stream = streamId(params.stream);
+				const remove = Array.isArray(params.remove) ? params.remove.map(String).slice(0, 10_000) : [];
+				const input = { ...repoTarget(params), remove };
+				this.repoJob(input.repo, stream, (push) => pruneRepo(input, push));
+				return { ok: true };
+			}
+			case "sharebackup.browse":
+				return browseSnapshot({ ...repoTarget(params), snapshot: String(params.snapshot ?? ""), path: String(params.path ?? "") });
 			case "firewall.inspect": {
 				const firewall = this.requireFirewall();
 				const [backend, listeners, hits] = await Promise.all([firewall.backend(), this.listeners(), firewall.hits()]);

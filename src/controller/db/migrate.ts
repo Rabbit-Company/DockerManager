@@ -20,6 +20,7 @@ import postgresNfsVersions from "./migrations/postgres/0017_nfs_versions.sql" wi
 import postgresNfsInsecure from "./migrations/postgres/0018_nfs_insecure.sql" with { type: "text" };
 import postgresNasFeatures from "./migrations/postgres/0019_nas_features.sql" with { type: "text" };
 import postgresUpsHistory from "./migrations/postgres/0020_ups_history.sql" with { type: "text" };
+import postgresShareBackups from "./migrations/postgres/0021_share_backups.sql" with { type: "text" };
 import sqliteInit from "./migrations/sqlite/0001_init.sql" with { type: "text" };
 import sqliteMetrics from "./migrations/sqlite/0002_metrics.sql" with { type: "text" };
 import sqliteStacks from "./migrations/sqlite/0003_stacks.sql" with { type: "text" };
@@ -40,6 +41,7 @@ import sqliteNfsVersions from "./migrations/sqlite/0017_nfs_versions.sql" with {
 import sqliteNfsInsecure from "./migrations/sqlite/0018_nfs_insecure.sql" with { type: "text" };
 import sqliteNasFeatures from "./migrations/sqlite/0019_nas_features.sql" with { type: "text" };
 import sqliteUpsHistory from "./migrations/sqlite/0020_ups_history.sql" with { type: "text" };
+import sqliteShareBackups from "./migrations/sqlite/0021_share_backups.sql" with { type: "text" };
 
 export interface Migration {
 	name: string;
@@ -75,6 +77,7 @@ export function migrations(): Migration[] {
 		{ name: "0018_nfs_insecure", statements: statements(isPostgres ? postgresNfsInsecure : sqliteNfsInsecure) },
 		{ name: "0019_nas_features", statements: statements(isPostgres ? postgresNasFeatures : sqliteNasFeatures) },
 		{ name: "0020_ups_history", statements: statements(isPostgres ? postgresUpsHistory : sqliteUpsHistory) },
+		{ name: "0021_share_backups", statements: statements(isPostgres ? postgresShareBackups : sqliteShareBackups) },
 	];
 }
 

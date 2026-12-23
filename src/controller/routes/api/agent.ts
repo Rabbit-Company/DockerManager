@@ -258,7 +258,11 @@ export function agentRoutes(app: Web<AppState>, hub: Hub): void {
 			if (msg.type === "watch") {
 				const wanted = new Set(
 					msg.topics.filter(
-						(t) => t === "hosts" || t === "metrics" || t === "alerts" || /^(host|metrics|deploy|backup|task|move|transfer|system|disks):\d{1,15}$/.test(t),
+						(t) =>
+							t === "hosts" ||
+							t === "metrics" ||
+							t === "alerts" ||
+							/^(host|metrics|deploy|backup|task|move|transfer|system|disks|sharebackup|sharetask):\d{1,15}$/.test(t),
 					),
 				);
 				for (const topic of socket.data.topics!) if (!wanted.has(topic)) socket.unsubscribe(topic);

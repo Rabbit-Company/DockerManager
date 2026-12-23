@@ -61,6 +61,7 @@ Agents connect out to the controller, so hosts behind NAT work and no agent port
 - Named volumes, folders, stack files, live SQLite snapshots and PostgreSQL, MariaDB, MySQL and MongoDB dumps
 - Encrypted on the host before upload, to S3 compatible storage, a local folder, SMB or NFS
 - A schedule and retention per stack, with verify and restore
+- Incremental, encrypted backups of whole SMB and NFS shares to S3 (AWS, Cloudflare R2, Backblaze B2, Wasabi), SMB, NFS or a folder: only changed files are read and uploaded, and identical data is stored once
 - A recovery key that decrypts backups without the controller
 - Moving a stack to another host in one step, with its volumes and its backup plan
 
@@ -173,7 +174,7 @@ Back up `/var/lib/rabbithop`, or the `data` volume with Docker, before you updat
 
 The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "RabbitHop update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v1.0.1` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v1.1.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -375,7 +376,30 @@ Plans run on a cron schedule in the controller's time zone (Bun's cron parser, s
 
 Restore checks and stages the chosen archives before stopping the stack, then replaces each chosen folder or file. If a replacement fails, earlier replacements are rolled back before the containers restart. The restore page shows each host path and lets you map bind mounts and local files to another absolute path. Relative paths in a backup follow the current stack folder. Database dumps and SQLite snapshots are not loaded automatically, so a restore never replaces a running database by surprise. Load a database dump by hand, for example `gunzip < db.sql.gz | docker exec -i shop-db-1 psql -U postgres`. To recover a SQLite snapshot, decrypt it as above, stop the application, move aside the old database and its `-wal` and `-shm` files, put the standalone snapshot at the original database path, check file ownership, then start the application. Container images, external services and their credentials still need to be available separately.
 
-Each backup is a full copy. That keeps restores simple and independent of other backups, at the cost of more storage than an incremental tool.
+Each stack backup is a full copy. That keeps restores simple and independent of other backups, at the cost of more storage than an incremental tool. Shares, which are often much larger, are backed up incrementally instead, see below.
+
+### Backing up shares
+
+**Backups** on a share in the Shares tab backs up the whole share folder to any backup destination, on a schedule with its own retention. Admins set the plan, start a backup, browse a snapshot and restore from it.
+
+- **Incremental:** every backup is a complete snapshot, but only files that are new or changed since the last snapshot are read and uploaded. A file whose size, modified and change times and inode are the same as in the last snapshot is taken from it without being read.
+- **Stored once:** files are cut into 4 MiB pieces. Each piece is compressed with zstd when that helps, encrypted with the destination's key, and stored under an HMAC of its content, so a piece that is stored already, from any file or snapshot, is not uploaded again. Copies of the same file take no extra space.
+- **Resumable:** the first backup uploads everything, which can take days over a home connection. If it stops, the pieces already uploaded stay, and the next run uploads only the rest.
+- **Retention:** the newest snapshot, then the newest of each of the last N days, weeks and months, as for stacks. Removing a snapshot also removes the pieces no remaining snapshot needs. If any remaining snapshot cannot be read, no piece is removed.
+- **Restore:** browse a snapshot and restore everything, a folder or one file into a new folder in the share (`Restored 2026-12-23 0300` by default, owned by the share's owner) or into an empty folder anywhere on the host. Nothing that exists is replaced, so move the files where they belong afterwards.
+- **Check:** Check reads the snapshot to its end and makes sure every piece it needs is stored. Read everything back also downloads and decrypts each piece and compares it with its id. On AWS S3 this costs download traffic; R2 and B2 charge little or nothing for it.
+- **What is kept:** files, folders and symbolic links (stored as links, never followed), with their owners, permissions and modified times. Not kept: extended attributes, ACLs and hard links (each name is stored as its own file, which costs no space). A Time Machine backup restored from here may have to be started again on the Mac. Another filesystem mounted inside the share, sockets and devices are left out, and so is the share's recycle bin unless the plan includes it.
+- **Live:** files are read while the share is in use. A file that changes while it is read is marked, and its copy may be from the middle of a write.
+- **Layout:** each share has its own folder at the destination, `rabbithop/shares/<host>-<id>/<share>-<id>-<random>/`, with `chunks/` for the pieces and `snapshots/` for one encrypted file per snapshot. Deleting a share keeps this folder; remove it by hand when you no longer need it.
+- **Needs:** an updated agent on the host. Backups, and restores into the share, need the share's filesystem mounted. A restore into a folder elsewhere on the host does not, so files come back even when the share's disk is gone.
+
+Without the controller, copy the share's folder from the destination (for example with `rclone copy` or `aws s3 sync`) and restore with the recovery key:
+
+```bash
+rabbithop-agent snapshots --key <recovery key> --repo ./media-3-k2Jx9q
+rabbithop-agent restore-share --key <recovery key> --repo ./media-3-k2Jx9q --to /restore/here
+rabbithop-agent restore-share --key <recovery key> --repo ./media-3-k2Jx9q --snapshot 20261223-030000-x1y2z3.dmbak --path Photos/2024 --to /restore/2024
+```
 
 ## Transfer between hosts
 

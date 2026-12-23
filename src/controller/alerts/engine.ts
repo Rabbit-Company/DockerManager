@@ -465,6 +465,18 @@ export class Alerting {
 		});
 	}
 
+	async shareBackupFinished(run: { hostId: number; share: { id: number; name: string }; backupId: number; ok: boolean; error: string | null }): Promise<void> {
+		if (run.ok) return;
+		const host = (await listHosts()).find((h) => h.id === run.hostId)?.name ?? "host";
+		await this.event("backup_failed", {
+			target: `sharebackup:${run.backupId}`,
+			hostId: run.hostId,
+			title: `${host}: backup of share ${run.share.name} failed`,
+			detail: run.error,
+			link: this.link(`/hosts/${run.hostId}/shares/${run.share.id}/backups/${run.backupId}`),
+		});
+	}
+
 	/** One notice per new version a service is offered, never twice for the same one. */
 	async updatesChecked(
 		offers: { stack: { id: number; name: string; hostId: number }; service: string; current: string; tag: string; level: string }[],
