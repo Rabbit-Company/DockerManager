@@ -283,8 +283,9 @@ export interface Methods {
 	"sharebackup.prune": { params: ShareRepoTarget & { stream: string; remove: string[] }; result: { snapshots: number; chunks: number; freed: number } };
 	"sharebackup.browse": { params: ShareRepoTarget & { snapshot: string; path: string }; result: { entries: SnapshotListEntry[]; truncated: boolean } };
 	"firewall.inspect": {
-		params: Record<string, never>;
-		result: { backend: FirewallBackend; state: FirewallState; listeners: Listener[]; hits: Record<string, number> };
+		params: { sshPort?: number };
+		/** sshSessions comes from agents of 1.2.0 and newer. */
+		result: { backend: FirewallBackend; state: FirewallState; listeners: Listener[]; hits: Record<string, number>; sshSessions?: string[] };
 	};
 	"firewall.apply": { params: { policy: import("./firewall.ts").FirewallPolicy; confirmSeconds: number }; result: { token: string; pendingUntil: number } };
 	"firewall.confirm": { params: { token: string }; result: { confirmed: boolean } };

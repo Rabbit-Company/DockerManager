@@ -204,15 +204,40 @@ function hexAddress(hex: string): string {
 	}
 	const groups = words.map((g) => g.replace(/^0+(?=.)/, "").toLowerCase());
 	const text = groups.join(":");
-	if (text === "0:0:0:0:0:0:0:0") return "::";
-	if (text === "0:0:0:0:0:0:0:1") return "::1";
 	const mapped = /^0:0:0:0:0:ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(text);
 	if (mapped) {
 		const hi = Number.parseInt(mapped[1]!, 16);
 		const lo = Number.parseInt(mapped[2]!, 16);
 		return `::ffff:${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
 	}
-	return text;
+	// The longest run of two or more zero groups becomes ::, as addresses are usually written.
+	let best = { at: -1, length: 1 };
+	for (let i = 0; i < 8;) {
+		let j = i;
+		while (j < 8 && groups[j] === "0") j++;
+		if (j - i > best.length) best = { at: i, length: j - i };
+		i = j === i ? i + 1 : j;
+	}
+	if (best.at === -1) return text;
+	return `${groups.slice(0, best.at).join(":")}::${groups.slice(best.at + best.length).join(":")}`;
+}
+
+/** The addresses that have an established TCP connection to this local port, such as the people logged in over SSH. */
+export async function readSshSessions(port: number, proc = "/proc"): Promise<string[]> {
+	const peers = new Set<string>();
+	for (const file of ["tcp", "tcp6"]) {
+		const text = await readFile(`${proc}/net/${file}`, "utf8").catch(() => "");
+		for (const line of text.split("\n").slice(1)) {
+			const f = line.trim().split(/\s+/);
+			if (f.length < 4) continue;
+			const [local, remote, state] = f.slice(1);
+			if (state !== "01" || !local || !remote) continue;
+			if (Number.parseInt(local.split(":")[1]!, 16) !== port) continue;
+			const address = hexAddress(remote.split(":")[0]!);
+			if (address !== "127.0.0.1" && address !== "::1" && address !== "::ffff:127.0.0.1") peers.add(address.replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/, "$1"));
+		}
+	}
+	return [...peers].sort();
 }
 
 /** Sockets in LISTEN state (TCP) or unconnected (UDP), with the process that owns them when it can be found. */

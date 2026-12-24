@@ -1,5 +1,5 @@
 export const APP_NAME = "RabbitHop";
-export const VERSION = "1.1.0";
+export const VERSION = "1.2.0";
 
 /** True when version a is older than b, comparing the numbers of x.y.z and ignoring anything after them. */
 export function isOlderVersion(a: string, b: string): boolean {
@@ -19,6 +19,13 @@ export const SCHEDULED_RUNS_SINCE = "0.5.0";
 
 export function canRunScheduled(agentVersion: string | null | undefined): boolean {
 	return typeof agentVersion === "string" && /^v?\d+\.\d+\.\d+/.test(agentVersion) && !isOlderVersion(agentVersion, SCHEDULED_RUNS_SINCE);
+}
+
+/** Agents from this version on can limit who opens SSH connections, and how often. */
+export const SSH_GUARD_SINCE = "1.2.0";
+
+export function canGuardSsh(agentVersion: string | null | undefined): boolean {
+	return typeof agentVersion === "string" && /^v?\d+\.\d+\.\d+/.test(agentVersion) && !isOlderVersion(agentVersion, SSH_GUARD_SINCE);
 }
 
 export function canSelfUpdate(agentVersion: string | null | undefined): boolean {

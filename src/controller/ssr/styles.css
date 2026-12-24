@@ -2894,3 +2894,102 @@ pre.nft-rules {
 	border-color: var(--warn);
 	box-shadow: inset 4px 0 0 var(--warn);
 }
+
+/* Firewall rules as a list */
+
+.fw-editor {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.fw-row {
+	display: grid;
+	grid-template-columns: 6.5rem minmax(14rem, 1.8fr) minmax(10rem, 1.2fr) 8rem minmax(8rem, 1fr) 9.5rem;
+	gap: 8px;
+	align-items: start;
+	padding: 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+}
+
+.fw-row.fw-head {
+	border: none;
+	background: none;
+	padding: 0 9px;
+	color: var(--muted);
+	font-size: 0.8rem;
+	font-weight: 600;
+}
+
+.fw-row.fw-row-bad {
+	border-color: color-mix(in srgb, var(--bad) 55%, var(--border));
+}
+
+.fw-row select,
+.fw-row input {
+	width: 100%;
+	min-width: 0;
+	min-height: 36px;
+	padding: 6px 10px;
+	font-size: 0.9rem;
+}
+
+.fw-mode {
+	margin-left: auto;
+}
+
+.fw-cell,
+.fw-custom {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+
+.fw-custom {
+	display: grid;
+	grid-template-columns: 7.5rem minmax(0, 1fr);
+}
+
+.fw-custom[hidden],
+.fw-cell input[hidden] {
+	display: none;
+}
+
+.fw-buttons {
+	display: flex;
+	gap: 4px;
+	justify-content: flex-end;
+}
+
+.fw-row-problem {
+	grid-column: 1 / -1;
+	margin: 0;
+	color: var(--bad);
+}
+
+.fw-ssh-list[hidden] {
+	display: none;
+}
+
+@media (max-width: 1100px) {
+	.fw-row {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.fw-row.fw-head {
+		display: none;
+	}
+
+	.fw-buttons {
+		grid-column: 1 / -1;
+	}
+}
+
+@media (max-width: 560px) {
+	.fw-row {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}

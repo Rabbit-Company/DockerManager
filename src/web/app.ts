@@ -7,6 +7,7 @@ import { copyText, selectText } from "./copy.ts";
 import { jobOutput, type JobMessage } from "./job.ts";
 import { updateLiveValues } from "./live-metrics.ts";
 import { dockerTime, LogTimeFormatter } from "./log-time.ts";
+import { firewallEditor } from "./firewall.ts";
 import { uploadForms } from "./upload.ts";
 import { upsCharts } from "./ups-charts.ts";
 
@@ -463,6 +464,7 @@ function main(): void {
 	countdowns();
 	uploadForms();
 	upsCharts();
+	firewallEditor();
 	const topics = (document.body.dataset.watch ?? "").split(" ").filter((t) => t.length > 0);
 	if (topics.length === 0 && !document.querySelector("[data-logs]")) return;
 	const live = new Live(topics);

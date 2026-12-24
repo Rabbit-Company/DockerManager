@@ -25,8 +25,9 @@ export async function firewallBody(
 	let live = null;
 	let liveError: string | null = null;
 	if (hub.isOnline(hostId)) {
+		const port = Number(posted?.values.sshPort ?? stored?.sshPort ?? 22);
 		try {
-			live = await manager.inspect(hostId);
+			live = await manager.inspect(hostId, Number.isInteger(port) && port > 0 && port <= 65535 ? port : 22);
 		} catch (err) {
 			liveError = `The agent could not read the firewall: ${(err as Error).message}`;
 		}
@@ -40,12 +41,16 @@ export async function firewallBody(
 					hostDefault: active?.hostDefault ?? "accept",
 					containerDefault: active?.containerDefault ?? "accept",
 					sshPort: String(active?.sshPort ?? 22),
+					sshAllow: (active?.sshAllow ?? []).join(", "),
+					sshRate: String(active?.sshRate ?? 0),
 				}
 			: null) ?? {
 			rules: stored?.rules ?? "",
 			hostDefault: stored?.hostDefault ?? "accept",
 			containerDefault: stored?.containerDefault ?? "accept",
 			sshPort: String(stored?.sshPort ?? 22),
+			sshAllow: stored?.sshAllow ?? "",
+			sshRate: String(stored?.sshRate ?? 0),
 		};
 	return firewallTab({ hostId, stored, live, liveError, containers: hub.snapshot(hostId)?.containers ?? [], values, errors: posted?.errors ?? [], csrf });
 }
@@ -69,8 +74,14 @@ export function firewallRoutes(app: Web<AppState>, hub: Hub, manager: FirewallMa
 			hostDefault: field(form, "host_default"),
 			containerDefault: field(form, "container_default"),
 			sshPort: field(form, "ssh_port"),
+			// The list is only in force when "only these" is picked; picking anyone clears it.
+			sshAllow: field(form, "ssh_who") === "only" ? field(form, "ssh_allow").slice(0, 4000) : "",
+			sshRate: field(form, "ssh_rate"),
+			sshWho: field(form, "ssh_who") === "only" ? "only" : "anyone",
 		};
 		const { errors } = checkPolicy(values);
+		if (field(form, "ssh_who") === "only" && values.sshAllow.trim() === "")
+			errors.push("List the addresses or networks that may connect over SSH, or pick Anyone.");
 		if (field(form, "intent") === "apply" && errors.length === 0) {
 			try {
 				await manager.apply(host.id, values, { id: auth.user.id, ip: clientIp(ctx) });

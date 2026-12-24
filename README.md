@@ -67,7 +67,8 @@ Agents connect out to the controller, so hosts behind NAT work and no agent port
 
 **Firewall**
 
-- Rules for the host and for published container ports, written one per line
+- Rules for the host and for published container ports, picked from menus or written one per line
+- SSH limited to the addresses you list, and to a number of new connections a minute from one address
 - A preview of what every port gets before anything is applied
 - Changes undo themselves after 90 seconds unless you keep them, so a mistake cannot lock you out
 - Its own nftables table, which works next to Docker, Podman, ufw and firewalld
@@ -174,7 +175,7 @@ Back up `/var/lib/rabbithop`, or the `data` volume with Docker, before you updat
 
 The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "RabbitHop update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v1.1.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v1.2.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -452,7 +453,19 @@ Channel settings are stored encrypted. The header shows how many alerts fire, on
 
 ## Firewall
 
-The Firewall tab of a host holds its rules, one per line, first match wins:
+### SSH
+
+The SSH section of the Firewall tab decides who may open SSH connections to the host:
+
+- **Who can connect:** Anyone, or only the addresses and networks you list (IPv4 and IPv6). **Add local networks** fills in the private ranges, and **Add where I am logged in from** adds the addresses of the SSH sessions open right now.
+- **New connections from one address:** no limit, or at most 5 to 60 a minute. A connection over the limit is dropped, which slows down password guessing. Ansible and scripts that open many connections may need a higher limit.
+- **SSH port:** 22 unless sshd listens elsewhere. 0 turns the section off and leaves SSH to the rules.
+
+These rules come before all others. With a list, rules for the SSH port do nothing, and the page says so. Without a list, blocking other traffic to the host still keeps SSH open, as before. Only new connections are judged: sessions that are open stay connected when you apply, also when their address is no longer allowed, and the page warns when someone is logged in from an address that could not log in again. If you cut yourself off anyway, RabbitHop still reaches the host, because the agent connects out to the controller and does not need SSH: change the settings on the page and apply them again. Limiting SSH needs the agent of 1.2.0 or newer.
+
+### Rules
+
+The rules are a list: each row allows or blocks a service or ports, from anyone, your local networks or the addresses you give, to the host or to published container ports. The service menu offers the ports open on the host right now, with the program or container behind them, and common services by name. Rows are checked from the top and the first that matches decides; move them with the arrows. **Edit as text** shows the same rules one per line, first match wins:
 
 ```
 allow tcp 22 from 10.0.0.0/8 to host        # SSH from the LAN
@@ -461,7 +474,7 @@ allow tcp 80,443 to containers
 allow any 53 from 2001:db8::/32 to host
 ```
 
-A rule is allow or deny, tcp, udp or any, up to 15 ports or ranges, then optionally `from` an address or network (IPv4 or IPv6) and `to host` or `to containers`, which is the default. Container rules use the published port, the one people connect to, not the port inside the container. Two settings cover the rest: whether other traffic to the host is blocked (loopback, replies, ping, SSH on the port you give and traffic from container networks still pass) and whether other published ports are open or blocked.
+A rule is allow or deny, tcp, udp or any, up to 15 ports or ranges, then optionally `from` an address or network (IPv4 or IPv6) and `to host` or `to containers`, which is the default. A row with several sources is written as one line for each. Text the list cannot show, such as a line that holds only a note, stays text. Container rules use the published port, the one people connect to, not the port inside the container. Two settings cover the rest: whether other traffic to the host is blocked (loopback, replies, ping, SSH as set above and traffic from container networks still pass) and whether other published ports are open or blocked.
 
 Before anything is applied, the tab shows every published port and every program listening on the host with what the rules do to it, such as "allowed from 10.0.0.0/8, otherwise blocked", and the exact nftables rules.
 
@@ -530,6 +543,10 @@ Layout:
 - `tests/` with stand-ins for the Docker Engine API, compose, nft, S3 and the alert receivers.
 
 Pages are rendered on the server. Elements marked `data-live` are fetched again and swapped when the browser socket reports a change.
+
+## Support
+
+RabbitHop is free and stays free. If it saves you time, you can [donate](https://rabbit-company.com/donation) to Rabbit Company, which builds it, or wear the [RabbitHop T-Shirt](https://rabbit-company.com/product?id=7&color=Black%20Heather&size=M).
 
 ## License
 

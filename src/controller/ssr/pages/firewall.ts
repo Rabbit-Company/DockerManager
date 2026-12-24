@@ -1,4 +1,16 @@
-import { checkPolicy, formatRule, renderRules, RULES_EXAMPLE, TABLE, type FirewallPolicy } from "../../../shared/firewall.ts";
+import {
+	checkPolicy,
+	formatRule,
+	LOCAL_NETWORKS,
+	renderRules,
+	RULES_EXAMPLE,
+	SSH_RATES,
+	sshBlocks,
+	sshVerdict,
+	sshWarnings,
+	TABLE,
+	type FirewallPolicy,
+} from "../../../shared/firewall.ts";
 import type { ContainerSummary, FirewallBackend, FirewallState, Listener } from "../../../shared/protocol.ts";
 import type { StoredFirewall } from "../../db/firewall.ts";
 import type { FirewallInput } from "../../firewall.ts";
@@ -18,7 +30,15 @@ function openBadge(open: "all" | "some" | "none"): SafeHtml {
 
 function hitTable(policy: FirewallPolicy, hits: Record<string, number>): SafeHtml {
 	const rows: [string, number, boolean][] = policy.rules.map((r) => [formatRule({ ...r, comment: null }), hits[`line ${r.line}`] ?? 0, false]);
-	if (policy.hostDefault === "drop" && policy.sshPort > 0) rows.unshift([`SSH on port ${policy.sshPort}, kept open`, hits["keep ssh"] ?? 0, true]);
+	const allow = policy.sshPort > 0 ? (policy.sshAllow ?? []) : [];
+	const ssh: [string, number, boolean][] = [];
+	if (policy.sshPort > 0 && (policy.sshRate ?? 0) > 0)
+		ssh.push([`SSH over ${policy.sshRate} new connections a minute from one address, dropped`, hits["ssh rate"] ?? 0, true]);
+	if (allow.length > 0) {
+		ssh.push([`SSH on port ${policy.sshPort} from ${allow.join(", ")}`, hits["ssh allowed"] ?? 0, true]);
+		ssh.push([`SSH from anywhere else, dropped`, hits["ssh others"] ?? 0, true]);
+	} else if (policy.hostDefault === "drop" && policy.sshPort > 0) ssh.push([`SSH on port ${policy.sshPort}, kept open`, hits["keep ssh"] ?? 0, true]);
+	rows.unshift(...ssh);
 	if (policy.hostDefault === "drop" || policy.containerDefault === "drop") rows.push(["Blocked by default", hits.default ?? 0, true]);
 	if (rows.length === 0) return html``;
 	return html`<table class="table compact hits">
@@ -42,7 +62,7 @@ const LOCAL = new Set(["127.0.0.1", "::1"]);
 export function firewallTab(input: {
 	hostId: number;
 	stored: StoredFirewall | null;
-	live: { backend: FirewallBackend; state: FirewallState; listeners: Listener[]; hits: Record<string, number> } | null;
+	live: { backend: FirewallBackend; state: FirewallState; listeners: Listener[]; hits: Record<string, number>; sshSessions?: string[] } | null;
 	liveError: string | null;
 	containers: ContainerSummary[];
 	values: FirewallInput;
@@ -64,6 +84,18 @@ export function firewallTab(input: {
 			.map((r) => ({ container: c.name, port: r.publicPort!, protocol: r.type, exposure: r.exposure })),
 	);
 	const listeners = (input.live?.listeners ?? []).filter((l) => l.process !== "docker-proxy");
+	// Ports the rule editor offers by name, as found on the host right now.
+	const detected = [
+		...published.map((p) => ({ label: p.container, port: p.port, protocol: p.protocol, scope: "containers" })),
+		...listeners.filter((l) => !LOCAL.has(l.address)).map((l) => ({ label: l.process ?? "unknown", port: l.port, protocol: l.protocol, scope: "host" })),
+	].filter((d, i, all) => all.findIndex((o) => o.port === d.port && o.protocol === d.protocol && o.scope === d.scope) === i);
+	const values = input.values;
+	const only = values.sshWho ? values.sshWho === "only" : values.sshAllow.trim() !== "";
+	const rate = Number(values.sshRate) || 0;
+	const rates = SSH_RATES.includes(rate) ? SSH_RATES : [...SSH_RATES, rate].sort((a, b) => a - b);
+	const sessions = input.live?.sshSessions;
+	const cutOff = policy && sessions ? sessions.filter((a) => sshBlocks(policy, a, Number(values.sshPort) || 22)) : [];
+	const warnings = policy ? sshWarnings(policy) : [];
 
 	return html`${
 			pending
@@ -125,12 +157,74 @@ export function firewallTab(input: {
 		</div>
 		<form method="post" action="${base}" class="stack">
 			<input type="hidden" name="_csrf" value="${input.csrf}" />
+			<section class="panel stack" data-fw-ssh>
+				<h2>SSH</h2>
+				<p class="muted small">
+					Who may log in to this host over SSH, and how often one address may try. Sessions that are open stay connected when you apply, only new connections
+					follow the new settings.
+				</p>
+				<div class="field-row three fw-fields">
+					<label
+						>Who can connect
+						<select name="ssh_who" data-fw-ssh-who>
+							<option value="anyone" ${only ? "" : "selected"}>Anyone</option>
+							<option value="only" ${only ? "selected" : ""}>Only the addresses below</option>
+						</select>
+						<small>Anyone follows the rules and setting below, as before.</small></label
+					>
+					<label
+						>New connections from one address
+						<select name="ssh_rate">
+							${rates.map((r) => html`<option value="${r}" ${r === rate ? "selected" : ""}>${r === 0 ? "No limit" : `At most ${r} a minute`}</option>`)}
+						</select>
+						<small>Slows down password guessing. Ansible and scripts that open many connections may need more.</small></label
+					>
+					<label
+						>SSH port
+						<input name="ssh_port" type="number" min="0" max="65535" value="${values.sshPort}" />
+						<small>0 turns these settings off and leaves SSH to the rules.</small></label
+					>
+				</div>
+				<div class="stack fw-ssh-list" data-fw-ssh-list>
+					<label for="fw-ssh-allow">Addresses and networks that may connect</label>
+					<textarea id="fw-ssh-allow" name="ssh_allow" class="code" rows="3" spellcheck="false" placeholder="192.168.1.0/24, 203.0.113.7, 2001:db8::/32">
+${values.sshAllow}</textarea>
+					<div class="actions">
+						<button class="button small" type="button" data-fw-add-local="${LOCAL_NETWORKS.join(", ")}">Add local networks</button>
+						${sessions && sessions.length > 0 ? html`<button class="button small" type="button" data-fw-add-local="${sessions.join(", ")}">Add where I am logged in from</button>` : ""}
+						<span class="muted small">Separate them with commas or new lines. Only used when "Only the addresses below" is picked.</span>
+					</div>
+				</div>
+				${
+					sessions && sessions.length > 0
+						? html`<p class="small">Open SSH sessions come from ${sessions.map((a, i) => html`${i > 0 ? ", " : ""}<span class="mono">${a}</span>`)}.</p>`
+						: ""
+				}
+				${
+					cutOff.length > 0
+						? html`<ul class="issues">
+								${cutOff.map(
+									(a) =>
+										html`<li class="issue">
+											<span class="badge badge-warn">careful</span>
+											<span
+												>Someone is logged in over SSH from <span class="mono">${a}</span>. These settings let that session go on but block new logins from
+												there.</span
+											>
+										</li>`,
+								)}
+							</ul>`
+						: ""
+				}
+			</section>
 			<section class="panel stack">
 				<div class="editor-head">
 					<label for="fw-rules">Rules</label>
-					<span class="muted small">One per line, first match wins</span>
+					<span class="muted small">Checked from the top, the first that matches decides</span>
+					<button class="button small fw-mode" type="button" data-fw-mode hidden>Edit as text</button>
 				</div>
-				<textarea id="fw-rules" name="rules" class="code" rows="10" spellcheck="false" placeholder="${RULES_EXAMPLE}">${input.values.rules}</textarea>
+				<div class="fw-editor" data-fw-editor data-fw-ports="${JSON.stringify(detected)}" hidden></div>
+				<textarea id="fw-rules" name="rules" class="code" rows="10" spellcheck="false" placeholder="${RULES_EXAMPLE}" data-fw-rules>${values.rules}</textarea>
 				${
 					input.errors.length > 0
 						? html`<ul class="issues">
@@ -138,23 +232,25 @@ export function firewallTab(input: {
 							</ul>`
 						: ""
 				}
-				<p class="muted small">
+				${
+					warnings.length > 0
+						? html`<ul class="issues">
+								${warnings.map((w) => html`<li class="issue"><span class="badge badge-warn">note</span> <span>${w}</span></li>`)}
+							</ul>`
+						: ""
+				}
+				<p class="muted small" data-fw-text-help>
 					${html`<span class="mono">allow tcp 22 from 10.0.0.0/8 to host</span>`}: action, tcp, udp or any, ports like 80,443 or 8000-8100, then optionally a
 					source and host or containers (the default). Container rules use the published port, the one people connect to.
 				</p>
-				<div class="field-row three fw-fields">
+				<div class="field-row fw-fields">
 					<label
 						>Other traffic to the host
 						<select name="host_default">
 							<option value="accept" ${input.values.hostDefault !== "drop" ? "selected" : ""}>Leave to the host</option>
 							<option value="drop" ${input.values.hostDefault === "drop" ? "selected" : ""}>Block</option>
 						</select>
-						<small>Block still lets loopback, replies, ping and container networks through.</small></label
-					>
-					<label
-						>Keep SSH open on port
-						<input name="ssh_port" type="number" min="0" max="65535" value="${input.values.sshPort}" />
-						<small>When blocking other traffic. 0 turns this off.</small></label
+						<small>Block still lets loopback, replies, ping, container networks and SSH (see above) through.</small></label
 					>
 					<label
 						>Other published ports
@@ -210,13 +306,13 @@ export function firewallTab(input: {
 										${listeners.map((l) => {
 											const v = verdict(policy.rules, "host", l.port, l.protocol, policy.hostDefault);
 											const local = LOCAL.has(l.address);
-											const ssh = policy.hostDefault === "drop" && l.protocol === "tcp" && l.port === policy.sshPort;
+											const ssh = l.protocol === "tcp" && l.port === policy.sshPort ? sshVerdict(policy) : null;
 											return html`<tr>
 												<td class="mono nowrap">${l.port}/${l.protocol}</td>
 												<td>${l.process ?? "unknown"} <span class="muted small">on ${l.address}</span></td>
 												<td>
-													${local ? html`<span class="chip chip-ok">local only</span>` : ssh ? openBadge("all") : openBadge(v.open)}
-													<span class="small">${local ? "listens on loopback only" : ssh ? "kept open for SSH" : v.text}</span>
+													${local ? html`<span class="chip chip-ok">local only</span>` : ssh ? openBadge(ssh.open) : openBadge(v.open)}
+													<span class="small">${local ? "listens on loopback only" : ssh ? ssh.text : v.text}</span>
 												</td>
 											</tr>`;
 										})}

@@ -226,7 +226,7 @@ export function flashBox(flash: Flash | null | undefined): SafeHtml {
 
 function footRelease(): SafeHtml {
 	const release = newerRelease();
-	return release ? html` · <a href="/updates">${release.version} is available</a>` : html``;
+	return release ? html` | <a href="/updates">${release.version} is available</a>` : html``;
 }
 
 export function shell(options: ShellOptions, content: SafeHtml): string {

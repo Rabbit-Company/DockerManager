@@ -26,8 +26,8 @@ import { isContainerRef, isImageId } from "../shared/validate.ts";
 import { VERSION } from "../shared/version.ts";
 import { RuntimeError, type RuntimeClient } from "./docker.ts";
 import type { SampleBuffer } from "./metrics.ts";
-import { readListeners, type Firewall } from "./firewall.ts";
-import { parseRules, formatRule, type FirewallPolicy } from "../shared/firewall.ts";
+import { readListeners, readSshSessions, type Firewall } from "./firewall.ts";
+import { parseRules, formatRule, MAX_SSH_ALLOW, parseSshAllow, type FirewallPolicy } from "../shared/firewall.ts";
 import type { RunParams, StackAction, StackService } from "./stacks.ts";
 import { deleteBackup, listItems, restoreBackup, runBackup, testDestination, verifyBackup, type BackupRuntime } from "./backup/runner.ts";
 import { backupFolder, browseSnapshot, ownerOf, pruneRepo, restoreFolder, safeRelative, verifySnapshot } from "./backup/repo.ts";
@@ -72,11 +72,21 @@ function checkPolicyShape(raw: unknown): FirewallPolicy | null {
 	const ssh = Number(p.sshPort);
 	if (!Number.isInteger(ssh) || ssh < 0 || ssh > 65535) return null;
 	const rules = parsed.rules.map((r, i) => ({ ...r, line: Number((p.rules as { line?: number }[])[i]?.line) || r.line }));
+	// A controller from before 1.2.0 sends neither, which means anyone and no limit, as it always did.
+	const rawAllow = p.sshAllow ?? [];
+	if (!Array.isArray(rawAllow) || rawAllow.length > MAX_SSH_ALLOW) return null;
+	const allow = parseSshAllow(rawAllow.map(String).join(" "));
+	if (allow.errors.length > 0 || allow.list.length !== new Set(rawAllow.map(String)).size) return null;
+	const rate = Number(p.sshRate ?? 0);
+	if (!Number.isInteger(rate) || rate < 0 || rate > 600) return null;
+	if (ssh === 0 && (allow.list.length > 0 || rate > 0)) return null;
 	return {
 		rules,
 		hostDefault: p.hostDefault === "drop" ? "drop" : "accept",
 		containerDefault: p.containerDefault === "drop" ? "drop" : "accept",
 		sshPort: ssh,
+		sshAllow: allow.list,
+		sshRate: rate,
 	};
 }
 
@@ -142,6 +152,8 @@ export class AgentSession {
 	/** Replaces this binary. Replaceable for tests. */
 	selfUpdate: (input: SelfUpdateInput) => Promise<{ version: string }> = (input) => selfUpdate(input);
 	consoleIdleMs = CONSOLE_IDLE_MS;
+	/** Where open SSH sessions come from, so the page can warn before rules cut off new ones from there. */
+	sshSessions: (port: number) => Promise<string[]> = (port) => readSshSessions(port);
 	private readonly repoJobs = new Set<string>();
 
 	constructor(
@@ -519,8 +531,14 @@ export class AgentSession {
 				return browseSnapshot({ ...repoTarget(params), snapshot: String(params.snapshot ?? ""), path: String(params.path ?? "") });
 			case "firewall.inspect": {
 				const firewall = this.requireFirewall();
-				const [backend, listeners, hits] = await Promise.all([firewall.backend(), this.listeners(), firewall.hits()]);
-				return { backend, state: firewall.status(), listeners, hits };
+				const port = Number(params.sshPort ?? 22);
+				const [backend, listeners, hits, sshSessions] = await Promise.all([
+					firewall.backend(),
+					this.listeners(),
+					firewall.hits(),
+					Number.isInteger(port) && port > 0 && port <= 65535 ? this.sshSessions(port) : Promise.resolve([]),
+				]);
+				return { backend, state: firewall.status(), listeners, hits, sshSessions };
 			}
 			case "firewall.apply": {
 				const check = checkPolicyShape(params.policy);

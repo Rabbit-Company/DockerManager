@@ -3,6 +3,7 @@ import { audit } from "./db/audit.ts";
 import { getFirewall, saveFirewall, setFirewallStatus, type StoredFirewall } from "./db/firewall.ts";
 import type { Hub } from "./hub.ts";
 import { ApiError } from "./lib/errors.ts";
+import { canGuardSsh, SSH_GUARD_SINCE } from "../shared/version.ts";
 
 export const CONFIRM_SECONDS = 90;
 
@@ -48,6 +49,11 @@ export interface FirewallInput {
 	hostDefault: string;
 	containerDefault: string;
 	sshPort: string;
+	/** Addresses and networks that may open SSH connections, empty for anyone. */
+	sshAllow: string;
+	sshRate: string;
+	/** What the form picked, so an empty "only these" list comes back as it was sent. */
+	sshWho?: "anyone" | "only";
 }
 
 export class FirewallManager {
@@ -58,8 +64,8 @@ export class FirewallManager {
 		hub.onFirewall = (hostId, event, detail) => void this.agentEvent(hostId, event, detail);
 	}
 
-	inspect(hostId: number) {
-		return this.hub.request(hostId, "firewall.inspect", {}, 30_000);
+	inspect(hostId: number, sshPort = 22) {
+		return this.hub.request(hostId, "firewall.inspect", { sshPort }, 30_000);
 	}
 
 	private async agentEvent(hostId: number, event: string, detail: string): Promise<void> {
@@ -76,12 +82,22 @@ export class FirewallManager {
 		const checked = checkPolicy(input);
 		if (!checked.policy) throw new ApiError(400, "invalid", checked.errors.join(" "));
 		const policy: FirewallPolicy = checked.policy;
+		// An older agent would leave out what it does not know and still say yes, so SSH would look guarded while it is not.
+		const agentVersion = this.hub.facts(hostId)?.agentVersion;
+		if ((policy.sshAllow.length > 0 || policy.sshRate > 0) && !canGuardSsh(agentVersion))
+			throw new ApiError(
+				409,
+				"agent",
+				`The agent on this host runs ${agentVersion ?? "an older version"}. Limiting SSH needs ${SSH_GUARD_SINCE} or newer, so update the agent first.`,
+			);
 		const base: Omit<StoredFirewall, "updatedAt"> = {
 			hostId,
 			rules: input.rules.replace(/\r\n?/g, "\n"),
 			hostDefault: policy.hostDefault,
 			containerDefault: policy.containerDefault,
 			sshPort: policy.sshPort,
+			sshAllow: policy.sshAllow.join(", "),
+			sshRate: policy.sshRate,
 			status: "pending",
 			detail: null,
 			pendingToken: null,

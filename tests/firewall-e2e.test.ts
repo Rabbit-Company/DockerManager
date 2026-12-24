@@ -134,6 +134,64 @@ describe("firewall rules through the controller and a real agent session", () =>
 		expect(await get(`/hosts/${hostId}?tab=firewall`)).toContain("There is nothing waiting to be kept.");
 	});
 
+	test("SSH can be limited to some addresses and a rate, with a warning for people logged in from elsewhere", async () => {
+		session.sshSessions = async (port) => (port === 22 ? ["192.168.1.20", "203.0.113.7"] : []);
+		const ssh = { ...rules, rules: "allow tcp 80,443\n", ssh_who: "only", ssh_allow: "192.168.1.0/24\n2001:db8::/32", ssh_rate: "10" };
+		const page = await get(`/hosts/${hostId}?tab=firewall`);
+		expect(page).toContain("Who can connect");
+		expect(page).toContain("data-fw-editor");
+		expect(page).toContain("Open SSH sessions come from");
+
+		const preview = await (await post(`/hosts/${hostId}/firewall`, { ...ssh, intent: "preview" })).text();
+		expect(preview).toContain("allowed from 192.168.1.0/24, 2001:db8::/32 only, at most 10 new connections a minute from one address");
+		expect(preview).toContain('logged in over SSH from <span class="mono">203.0.113.7</span>');
+		expect(preview).not.toContain('logged in over SSH from <span class="mono">192.168.1.20</span>');
+		expect(preview).toContain("update @ssh_rate4");
+
+		// A rule for the SSH port that the SSH settings override is pointed out.
+		const shadowed = await (await post(`/hosts/${hostId}/firewall`, { ...ssh, rules: "deny tcp 22 to host\n", intent: "preview" })).text();
+		expect(shadowed).toContain("Line 1 is about port 22, which the SSH settings decide");
+
+		// Picking "only" with nothing listed is refused, and the page keeps the choice.
+		const empty = await post(`/hosts/${hostId}/firewall`, { ...ssh, ssh_allow: " ", intent: "apply" });
+		expect(empty.status).toBe(400);
+		const emptyPage = await empty.text();
+		expect(emptyPage).toContain("List the addresses or networks that may connect over SSH, or pick Anyone.");
+		expect(emptyPage).toContain('<option value="only" selected>');
+
+		// An agent from before 1.2.0 would drop the SSH fields and still say yes, so it is not sent them.
+		const facts = hub.facts(hostId)!;
+		const version = facts.agentVersion;
+		facts.agentVersion = "1.1.0";
+		try {
+			const old = await post(`/hosts/${hostId}/firewall`, { ...ssh, intent: "apply" });
+			expect(await old.text()).toContain("Limiting SSH needs 1.2.0 or newer, so update the agent first.");
+			// Without SSH limits the same agent still takes rules.
+			expect((await post(`/hosts/${hostId}/firewall`, { ...ssh, ssh_who: "anyone", ssh_rate: "0", intent: "apply" })).status).toBe(303);
+			expect((await post(`/hosts/${hostId}/firewall/undo`, {})).status).toBe(303);
+		} finally {
+			facts.agentVersion = version;
+		}
+
+		expect((await post(`/hosts/${hostId}/firewall`, { ...ssh, intent: "apply" })).status).toBe(303);
+		expect(nft.table).toContain('ip saddr 192.168.1.0/24 counter accept comment "ssh allowed"');
+		expect(nft.table).toContain('ip6 saddr 2001:db8::/32 counter accept comment "ssh allowed"');
+		expect(firewall.status().policy).toMatchObject({ sshAllow: ["192.168.1.0/24", "2001:db8::/32"], sshRate: 10 });
+		expect((await post(`/hosts/${hostId}/firewall/keep`, {})).status).toBe(303);
+		expect(await getFirewall(hostId)).toMatchObject({ status: "active", sshAllow: "192.168.1.0/24, 2001:db8::/32", sshRate: 10 });
+		const kept = await get(`/hosts/${hostId}?tab=firewall`);
+		expect(kept).toContain('<option value="only" selected>');
+		expect(kept).toContain("192.168.1.0/24, 2001:db8::/32</textarea>");
+		expect(kept).toContain('<option value="10" selected>');
+		expect(kept).toContain("SSH from anywhere else, dropped");
+
+		// Picking anyone again clears the list.
+		expect((await post(`/hosts/${hostId}/firewall`, { ...ssh, ssh_who: "anyone", intent: "apply" })).status).toBe(303);
+		expect(firewall.status().policy).toMatchObject({ sshAllow: [], sshRate: 10 });
+		expect(nft.table).not.toContain("ssh allowed");
+		expect((await post(`/hosts/${hostId}/firewall/keep`, {})).status).toBe(303);
+	});
+
 	test("removing all rules takes the chains away", async () => {
 		expect((await post(`/hosts/${hostId}/firewall/disable`, {})).status).toBe(303);
 		expect(nft.table).toBeNull();
