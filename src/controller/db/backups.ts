@@ -59,7 +59,8 @@ export interface StackMove {
 	id: number;
 	sourceStackId: number;
 	targetHostId: number;
-	destinationId: number;
+	/** Null for a direct transfer between the hosts. */
+	destinationId: number | null;
 	backupId: number | null;
 	targetStackId: number | null;
 	/** The stopped source containers are kept instead of removed, so the new copy can be checked first. */
@@ -363,7 +364,7 @@ export async function backupInUse(backupId: number): Promise<boolean> {
 export async function createMove(
 	sourceStackId: number,
 	targetHostId: number,
-	destinationId: number,
+	destinationId: number | null,
 	userId: number | null,
 	keepSource = false,
 ): Promise<number> {
@@ -393,7 +394,7 @@ export async function getMove(id: number): Promise<StackMove | null> {
 				id: Number(r.id),
 				sourceStackId: Number(r.source_stack_id),
 				targetHostId: Number(r.target_host_id),
-				destinationId: Number(r.destination_id),
+				destinationId: r.destination_id === null ? null : Number(r.destination_id),
 				backupId: r.backup_id === null ? null : Number(r.backup_id),
 				targetStackId: r.target_stack_id === null ? null : Number(r.target_stack_id),
 				keepSource: Number(r.keep_source) === 1,

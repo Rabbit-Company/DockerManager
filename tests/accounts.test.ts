@@ -26,9 +26,12 @@ const LEVELS = `
 	GET /accounts admin
 	GET /accounts/:uid admin
 	GET /accounts/new admin
+	GET /activity view
+	GET /activity/panel view
 	GET /alerts view
 	GET /alerts/channels/:cid admin
 	GET /alerts/channels/new admin
+	GET /api/agent/relay/:session/:seq/:part public
 	GET /api/agent/ws public
 	GET /audit admin
 	GET /backups view
@@ -95,6 +98,7 @@ const LEVELS = `
 	GET /invite/:token public
 	GET /login public
 	GET /login/2fa public
+	GET /network view
 	GET /registries admin
 	GET /settings view
 	GET /settings/authenticator view
@@ -118,6 +122,7 @@ const LEVELS = `
 	POST /alerts/channels/:cid/test admin
 	POST /alerts/rules admin
 	POST /api/agent/enroll public
+	POST /api/agent/relay/:session/:seq/:part public
 	POST /backups/destinations admin
 	POST /backups/destinations/:did admin
 	POST /backups/destinations/:did/delete admin
@@ -187,6 +192,7 @@ const LEVELS = `
 	POST /login public
 	POST /login/2fa public
 	POST /logout public
+	POST /network/check operate
 	POST /registries admin
 	POST /registries/:rid/delete admin
 	POST /settings view

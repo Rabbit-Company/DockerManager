@@ -130,7 +130,11 @@ export class ShareBackups {
 		}
 		const key = `sharebackup:${backupId}`;
 		this.busy.set(share.id, key);
-		const job = this.jobs.begin(key);
+		const job = this.jobs.begin(key, {
+			title: `Backup of share ${share.name}`,
+			href: `/hosts/${host.id}/shares/${share.id}/backups/${backupId}`,
+			hostIds: [host.id],
+		});
 		job.append(`Backing up ${share.name} (${share.path}) to ${destination.name}, only what changed since the last snapshot\n`);
 		let ended = false;
 		const end = async (error: string | null, result?: unknown) => {
@@ -172,6 +176,7 @@ export class ShareBackups {
 				{ destination: destination.config, key: destination.key, repo, share: share.path, excludeRecycle: !(options.plan?.includeRecycle ?? false) },
 				{
 					data: job.append,
+					progress: job.progress,
 					end: (error, result) => void end(error, result).catch((err: Error) => logger.error(`Share backup ${backupId} could not be recorded: ${err.message}`)),
 				},
 			);
@@ -226,7 +231,11 @@ export class ShareBackups {
 		}
 		const key = `sharetask:${taskId}`;
 		this.busy.set(share.id, key);
-		const job = this.jobs.begin(key);
+		const job = this.jobs.begin(key, {
+			title: `${{ restore: "Restore", verify: "Check", prune: "Removal" }[kind]} of a ${share.name} snapshot`,
+			href: `/hosts/${host.id}/shares/${share.id}/backups/${backup.id}/tasks/${taskId}`,
+			hostIds: [host.id],
+		});
 		void (async () => {
 			let error: string | null = null;
 			try {

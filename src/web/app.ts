@@ -5,6 +5,7 @@ import type { LogWindowResult } from "../shared/protocol.ts";
 import { CHART_WINDOW_EVENT, initialWindow, startCharts, type ChartWindowDetail, type LiveSample } from "./charts.ts";
 import { copyText, selectText } from "./copy.ts";
 import { jobOutput, type JobMessage } from "./job.ts";
+import { activityCenter, jobProgress, type ActivityMessage, type JobProgressMessage } from "./activity.ts";
 import { updateLiveValues } from "./live-metrics.ts";
 import { dockerTime, LogTimeFormatter } from "./log-time.ts";
 import { firewallEditor } from "./firewall.ts";
@@ -15,6 +16,8 @@ type Incoming =
 	| { type: "auth.ok" }
 	| ({ type: "metrics" } & LiveSample)
 	| JobMessage
+	| ActivityMessage
+	| JobProgressMessage
 	| { type: "changed"; topic: string }
 	| { type: "logs.opened"; stream: string }
 	| { type: "logs"; stream: string; data: string }
@@ -470,6 +473,20 @@ function main(): void {
 	if (topics.length === 0 && !document.querySelector("[data-logs]")) return;
 	const live = new Live(topics);
 	const charts = startCharts();
+	const center = activityCenter();
+	if (center) {
+		live.whenOpen(() => center.opened());
+		live.handlers.push((message) => {
+			if (message.type === "activity") center.message(message);
+		});
+	}
+	const progress = jobProgress();
+	if (progress) {
+		live.handlers.push((message) => {
+			if (message.type === "job.progress") progress.message(message);
+			else if (message.type === "job.end") progress.ended();
+		});
+	}
 	const job = jobOutput();
 	if (job) {
 		live.whenOpen(() => job.opened());

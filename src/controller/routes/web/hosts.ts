@@ -24,6 +24,8 @@ import { createHost, deleteHost, getHost, listHosts, renameHost, renewJoinToken,
 import { AgentOffline, type Hub } from "../../hub.ts";
 import { badRequest, notFound } from "../../lib/errors.ts";
 import { html, type SafeHtml } from "../../ssr/html.ts";
+import { activities } from "../../activity.ts";
+import { activityPage, activityPanel } from "../../ssr/pages/activity.ts";
 import { shell, type Crumb, type Flash, type Section } from "../../ssr/layout.ts";
 import {
 	actionButtons,
@@ -47,7 +49,7 @@ import { updateAgent } from "../../agent-update.ts";
 import { ApiError } from "../../lib/errors.ts";
 import { randomToken } from "../../lib/crypto.ts";
 import { STYLE_NONCE_HEADER } from "../../security.ts";
-import { seesAllHosts, visible } from "../../permissions.ts";
+import { seesAllHosts, seesHost, visible } from "../../permissions.ts";
 
 interface JoinFlash extends Flash {
 	joinToken?: string;
@@ -547,5 +549,23 @@ export function hostRoutes(
 			{ title: "Audit log", section: "audit", crumbs: [{ label: "Datacenter", href: "/" }, { label: "Audit log" }] },
 			auditPage(await listAudit({ limit: 200 })),
 		);
+	});
+
+	app.get("/activity", async (ctx) => {
+		const auth = await requireAuth(ctx);
+		if (auth instanceof Response) return auth;
+		return render(
+			hub,
+			auth,
+			{ title: "Activity", crumbs: [{ label: "Datacenter", href: "/" }, { label: "Activity" }] },
+			activityPage(activities.list(seesHost, seesAllHosts())),
+		);
+	});
+
+	// The list alone, for the header menu and the activity page to refresh themselves.
+	app.get("/activity/panel", async (ctx) => {
+		const auth = await requireAuth(ctx);
+		if (auth instanceof Response) return auth;
+		return page(activityPanel(activities.list(seesHost, seesAllHosts())));
 	});
 }

@@ -1,3 +1,4 @@
+import type { JobProgress } from "../src/shared/progress.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -6,6 +7,7 @@ import { join } from "node:path";
 import { decryptStream, encryptStream, generateKey } from "../src/agent/backup/crypto.ts";
 import {
 	MANIFEST,
+	checkRestorePaths,
 	deleteBackup,
 	detectEngine,
 	fileName,
@@ -253,11 +255,34 @@ describe("backup and restore with real tar", () => {
 		const found = await listItems(local, "complete", project, "compose.yaml");
 		expect(new Set(found.map((item) => item.id))).toEqual(new Set(["files", `bind:${build}`, `bind:${uploads}`, `file:${config}`, `file:${environment}`]));
 		const set = "dm/h/complete/1";
-		await runBackup(local, { destination, key, set, project: "complete", directory: project, items: found, mode: "stop", host: "h" }, () => {});
+		const reports: JobProgress[] = [];
+		await runBackup(
+			local,
+			{ destination, key, set, project: "complete", directory: project, items: found, mode: "stop", host: "h" },
+			() => {},
+			undefined,
+			(progress) => reports.push(progress),
+		);
+		// Each item is a part of the count, and bytes only go up.
+		expect(reports.length).toBeGreaterThan(0);
+		expect(new Set(reports.map((report) => report.part?.[1]))).toEqual(new Set([found.length]));
+		expect(reports.every((report, i) => report.unit === "bytes" && (i === 0 || report.done >= reports[i - 1]!.done))).toBe(true);
+		expect(reports.at(-1)!.done).toBeGreaterThanOrEqual("original photo".length);
 		writeFileSync(join(uploads, "photo.txt"), "changed");
 		writeFileSync(config, "changed");
 		writeFileSync(environment, "VALUE=changed\n");
-		await restoreBackup(local, { destination, key, set, project: "complete", directory: project, items: found.map((item) => item.id) }, () => {});
+		const restoring: JobProgress[] = [];
+		await restoreBackup(
+			local,
+			{ destination, key, set, project: "complete", directory: project, items: found.map((item) => item.id) },
+			() => {},
+			undefined,
+			(progress) => restoring.push(progress),
+		);
+		// The restore checks what it will unpack first, then unpacks it, each counted against a known total.
+		expect(restoring.some((report) => report.label?.startsWith("Checking"))).toBe(true);
+		expect(restoring.some((report) => report.label?.startsWith("Unpacking"))).toBe(true);
+		expect(restoring.every((report) => report.total !== null && report.done <= report.total)).toBe(true);
 		expect(readFileSync(join(uploads, "photo.txt"), "utf8")).toBe("original photo");
 		expect(readFileSync(config, "utf8")).toBe("original config");
 		expect(readFileSync(environment, "utf8")).toBe("VALUE=original\n");
@@ -269,6 +294,64 @@ describe("backup and restore with real tar", () => {
 		);
 		expect(readFileSync(mapped, "utf8")).toBe("original config");
 		await verifyBackup({ destination, key, set }, () => {});
+	});
+
+	test("a stack built from its own folder restores into another stack folder", async () => {
+		const project = join(root, "built-stack");
+		mkdirSync(join(project, "data"), { recursive: true });
+		writeFileSync(join(project, "Dockerfile"), "FROM scratch\n");
+		writeFileSync(join(project, "data", "state.txt"), "saved");
+		writeFileSync(join(project, "compose.yaml"), "services:\n  app:\n    build: .\n    volumes:\n      - ./data:/data\n");
+		const local: BackupRuntime = {
+			...runtime,
+			projectMounts: async () => [
+				{
+					id: "b1",
+					name: "built-app-1",
+					service: "app",
+					image: "built-app",
+					state: "exited",
+					mounts: [{ type: "bind", name: null, source: join(project, "data"), destination: "/data", rw: true }],
+				},
+			],
+		};
+		const found = await listItems(local, "built", project, "compose.yaml");
+		expect(found.find((item) => item.id === `bind:${project}`)?.relativePath).toBe("");
+		expect(found.find((item) => item.id === `bind:${project}/data`)?.relativePath).toBe("data");
+		const set = "dm/h/built/1";
+		await runBackup(local, { destination, key, set, project: "built", directory: project, items: found, mode: "stop", host: "h" }, () => {});
+		const moved = join(root, "elsewhere", "built");
+		mkdirSync(moved, { recursive: true });
+		writeFileSync(join(moved, "compose.yaml"), "rewritten\n");
+		const local2: BackupRuntime = { ...local, projectMounts: async () => [] };
+		await restoreBackup(
+			local2,
+			{ destination, key, set, project: "built", directory: moved, items: [`bind:${project}`, `bind:${project}/data`], mappings: {} },
+			() => {},
+		);
+		expect(readFileSync(join(moved, "Dockerfile"), "utf8")).toBe("FROM scratch\n");
+		expect(readFileSync(join(moved, "data", "state.txt"), "utf8")).toBe("saved");
+		expect(readFileSync(join(project, "data", "state.txt"), "utf8")).toBe("saved");
+	});
+
+	test("a transfer target path is free only when missing or an empty folder", async () => {
+		const empty = join(root, "free", "empty");
+		const used = join(root, "free", "used");
+		mkdirSync(empty, { recursive: true });
+		mkdirSync(used, { recursive: true });
+		writeFileSync(join(used, "x"), "x");
+		writeFileSync(join(root, "free", "file"), "x");
+		const paths = [join(root, "free", "missing"), empty, used, join(root, "free", "file"), "/proc/x", "relative", "/", `${empty}/../used`];
+		expect(await checkRestorePaths(paths)).toEqual([
+			{ path: paths[0]!, state: "missing" },
+			{ path: empty, state: "empty" },
+			{ path: used, state: "used" },
+			{ path: paths[3]!, state: "used" },
+			{ path: "/proc/x", state: "unsafe" },
+			{ path: "relative", state: "unsafe" },
+			{ path: "/", state: "unsafe" },
+			{ path: paths[7]!, state: "unsafe" },
+		]);
 	});
 
 	test("a missing local Compose dependency prevents an incomplete backup", async () => {

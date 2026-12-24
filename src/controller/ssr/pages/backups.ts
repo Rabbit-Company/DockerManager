@@ -510,21 +510,48 @@ export function backupPage(input: {
 		})}`;
 }
 
-export function transferPage(input: { stack: Stack; backup: Backup; hosts: Host[]; csrf: string }): SafeHtml {
+/** Folders and files a stack reads from the host, as a transfer page offers them. */
+export interface TransferPaths {
+	/** Labels of those inside the stack folder, which follow it to its new folder. */
+	inside: string[];
+	/** Those outside it, which keep their path unless a new one is typed. */
+	outside: { id: string; label: string; path: string; kind: "bind" | "file" }[];
+}
+
+function transferPathsFields(paths: TransferPaths | undefined): SafeHtml | string {
+	if (!paths || (paths.inside.length === 0 && paths.outside.length === 0)) return "";
+	return html`<fieldset class="stack">
+		<legend>Folders and files from the host</legend>
+		${paths.inside.length > 0 ? html`<p class="small"><strong>Inside the stack folder</strong>, so they move with it: ${paths.inside.join(" | ")}</p>` : ""}
+		${paths.outside.map(
+			(item) =>
+				html`<label
+					>${item.label} goes to
+					<input name="path:${item.id}" value="${item.path}" required autocomplete="off" spellcheck="false" />
+				</label>`,
+		)}
+		<small
+			>${paths.outside.length > 0 ? "Folders outside the stack folder keep their path on the new host unless you type another one. " : ""}Each path must be
+			missing or an empty folder there${paths.outside.some((item) => item.kind === "file") ? ", and a file path must be missing" : ""}. RabbitHop never replaces
+			data on the new host, and the copies on the old host stay.</small
+		>
+	</fieldset>`;
+}
+
+export function transferPage(input: { stack: Stack; backup: Backup; hosts: Host[]; paths?: TransferPaths; blocked?: string[]; csrf: string }): SafeHtml {
 	const base = `/hosts/${input.stack.hostId}/stacks/${input.stack.id}/backups/${input.backup.id}`;
 	return html`<section class="panel narrow stack">
 		<h2>Transfer ${input.stack.name}</h2>
+		${(input.blocked ?? []).map((reason) => html`<div class="flash flash-error" role="alert">${reason}</div>`)}
 		<p>
-			The target host reads this backup, creates the stack without starting its containers, and restores its named volumes. The source stack stays in place.
+			The target host reads this backup, restores the folders and files the stack uses, creates the stack without starting its containers, and restores its
+			named volumes. The source stack stays in place.
 		</p>
 		<p class="muted">
 			Use a recent backup made with "Stop the containers". Stop the source before starting the target so both database copies cannot accept writes. Any writes
 			made to the source after this backup will not be on the target.
 		</p>
-		<p class="muted">
-			Stacks with bind mounted folders cannot be transferred. Database dumps remain in the backup because the stopped volume copy already contains the database
-			files.
-		</p>
+		<p class="muted">Database dumps remain in the backup because the stopped copy of the volumes and folders already contains the database files.</p>
 		<form method="post" action="${base}/transfer" class="stack">
 			<input type="hidden" name="_csrf" value="${input.csrf}" />
 			<label
@@ -533,7 +560,10 @@ export function transferPage(input: { stack: Stack; backup: Backup; hosts: Host[
 					${input.hosts.map((host) => html`<option value="${host.id}">${host.name}</option>`)}
 				</select>
 			</label>
-			<div class="actions"><button class="button primary" type="submit" ${input.hosts.length === 0 ? "disabled" : ""}>Transfer backup</button></div>
+			${transferPathsFields(input.paths)}
+			<div class="actions">
+				<button class="button primary" type="submit" ${input.hosts.length === 0 || (input.blocked ?? []).length > 0 ? "disabled" : ""}>Transfer backup</button>
+			</div>
 		</form>
 		${input.hosts.length === 0 ? html`<p class="muted">Connect another host before transferring.</p>` : ""}
 	</section>`;
@@ -567,6 +597,7 @@ export function movePage(input: {
 	destinations: Destination[];
 	moves: StackMove[];
 	blocked?: string[];
+	paths?: TransferPaths;
 	/** Services with restart: always, which Docker starts again after a reboot even when stopped. */
 	alwaysRestart?: string[];
 	csrf: string;
@@ -581,24 +612,23 @@ export function movePage(input: {
 							<ul>
 								${blocked.map((reason) => html`<li>${reason}</li>`)}
 							</ul>
-							<span class="small"
-								>Only the compose file and .env are copied to the new host. Move the data into named volumes or remove the reference first.</span
-							>
 						</div>`
 					: ""
 			}
 			<h2>How it works</h2>
 			<p>
-				RabbitHop checks the target and that both hosts can reach the destination, stops the source stack, makes a fresh encrypted backup, restores it on the
-				target, then starts the target and checks its health.
+				RabbitHop checks the target, copies the stack to it, then starts the target and checks its health. A direct transfer copies while the stack keeps
+				running and stops it only to send what changed since, so the stack is down for a short time. A transfer through a backup destination stops the stack
+				first, makes a fresh encrypted backup and restores it on the target.
 			</p>
 			<p class="muted">
 				After the target starts, RabbitHop removes the stopped source containers, or keeps them stopped if you choose so below. Their volumes and stack files
-				always stay, and the backup plan moves to the new host. If a step fails, it stops any target containers and restarts the source. The backup remains
-				available for recovery.
+				always stay, and the backup plan moves to the new host. If a step fails, it stops any target containers and restarts the source. A backup made for the
+				transfer is kept for recovery.
 			</p>
 			<p class="muted">
-				Named volumes include database files. The source containers are stopped before they are copied. Database dumps are not needed for this transfer.
+				Named volumes and folders include database files, and the final copy is made with the source containers stopped. Database dumps are not needed for this
+				transfer.
 			</p>
 			<form method="post" action="${base}/transfer" class="stack">
 				<input type="hidden" name="_csrf" value="${input.csrf}" />
@@ -608,13 +638,42 @@ export function movePage(input: {
 						${input.hosts.map((host) => html`<option value="${host.id}">${host.name}</option>`)}
 					</select>
 				</label>
-				<label
-					>Backup destination
-					<select name="destination" required>
-						${input.destinations.map((destination) => html`<option value="${destination.id}">${destination.name}</option>`)}
-					</select>
-					<small>Both hosts must be able to reach this S3 bucket or shared folder.</small>
-				</label>
+				<fieldset class="kinds kinds-stacked">
+					<legend>How the data travels</legend>
+					<label class="kind-option"
+						><input type="radio" name="method" value="direct" checked /><span
+							><strong>Directly between the hosts</strong
+							><small
+								>Encrypted with a key made for this transfer. Goes through the controller when the hosts cannot reach each other, for example behind a
+								firewall.</small
+							></span
+						></label
+					>
+					<label class="kind-option"
+						><input type="radio" name="method" value="backup" ${input.destinations.length === 0 ? "disabled" : ""} /><span
+							><strong>Through a backup destination</strong
+							><small
+								>${
+									input.destinations.length === 0
+										? "Add a backup destination that both hosts can reach to use this."
+										: "The stack stays stopped while the backup is made and restored. The backup is kept."
+								}</small
+							></span
+						></label
+					>
+				</fieldset>
+				${
+					input.destinations.length > 0
+						? html`<label class="method-destination"
+								>Backup destination
+								<select name="destination">
+									${input.destinations.map((destination) => html`<option value="${destination.id}">${destination.name}</option>`)}
+								</select>
+								<small>Only for a transfer through a backup destination. Both hosts must be able to reach this S3 bucket or shared folder.</small>
+							</label>`
+						: ""
+				}
+				${transferPathsFields(input.paths)}
 				<fieldset class="kinds">
 					<legend>When the new copy is running</legend>
 					<label class="kind-option"
@@ -639,16 +698,12 @@ export function movePage(input: {
 					}
 				</fieldset>
 				<div class="actions">
-					<button class="button primary" type="submit" ${input.hosts.length === 0 || input.destinations.length === 0 || blocked.length > 0 ? "disabled" : ""}>
-						Stop source and transfer
-					</button>
+					<button class="button primary" type="submit" ${input.hosts.length === 0 || blocked.length > 0 ? "disabled" : ""}>Stop source and transfer</button>
 				</div>
 			</form>
 			${input.hosts.length === 0 ? html`<p class="muted">Connect another host before transferring.</p>` : ""}
-			${input.destinations.length === 0 ? html`<p class="muted">Add a shared backup destination before transferring.</p>` : ""}
 			<p class="muted small">
-				Stacks with bind mounted folders, local builds or other files next to the compose file cannot be transferred. Adopted stacks can, and their folder on
-				the source host is left as it is.
+				Adopted stacks can be transferred too, and their folder on the source host is left as it is. Stacks that include or extend other compose files cannot.
 			</p>
 		</section>
 		${
@@ -669,7 +724,13 @@ export function moveRunPage(input: { stack: Stack; move: StackMove; target: Host
 			<div class="summary-item"><span>Result</span>${statusBadge(move.status)}</div>
 			<div class="summary-item"><span>Target host</span><strong>${input.target?.name ?? "removed"}</strong></div>
 			<div class="summary-item">
-				<span>Backup</span>${move.backupId ? html`<a href="/hosts/${stack.hostId}/stacks/${stack.id}/backups/${move.backupId}">Open backup</a>` : "waiting"}
+				<span>Backup</span>${
+					move.destinationId === null
+						? html`<strong>None, direct</strong>`
+						: move.backupId
+							? html`<a href="/hosts/${stack.hostId}/stacks/${stack.id}/backups/${move.backupId}">Open backup</a>`
+							: "waiting"
+				}
 			</div>
 			<div class="summary-item">
 				<span>Target stack</span>${move.targetStackId ? html`<a href="/hosts/${move.targetHostId}/stacks/${move.targetStackId}">Open stack</a>` : "waiting"}
@@ -696,7 +757,8 @@ export function restorePage(input: { stack: Stack; backup: Backup; csrf: string 
 	const { stack, backup } = input;
 	const restorable = backup.items.filter((i) => i.kind !== "dump" && i.kind !== "sqlite");
 	const dumps = backup.items.filter((i) => i.kind === "dump" || i.kind === "sqlite");
-	const destination = (item: Backup["items"][number]) => (item.relativePath && stack.directory ? resolve(stack.directory, item.relativePath) : item.path);
+	const destination = (item: Backup["items"][number]) =>
+		item.relativePath !== undefined && stack.directory ? resolve(stack.directory, item.relativePath) : item.path;
 	return html`<section class="panel narrow stack">
 		<p>Restore the backup from <strong>${dateTime(backup.startedAt)}</strong>?</p>
 		${restorable.length > 0 ? html`<p class="muted">The chosen archives are checked before the containers stop. The selected folders and files are then restored to the paths shown below, and the containers start again.</p>` : ""}

@@ -5,7 +5,8 @@ import {
 	COMPOSE_TEMPLATE,
 	envChanges,
 	hasErrors,
-	localFileReferences,
+	otherComposeFiles,
+	relocateLocalPaths,
 	parseEnv,
 	alwaysRestartServices,
 } from "../src/shared/compose.ts";
@@ -94,71 +95,92 @@ test("line diffs and hunks", () => {
 	expect(hunks(diffLines(long, long))).toEqual([]);
 });
 
-test("a compose file with images, named volumes and .env is self contained", () => {
+test("moving a stack rewrites the paths it reads from the host", () => {
 	const source = [
+		"# kept",
 		"services:",
-		"  pulse:",
-		"    image: example/pulse:latest",
-		"    env_file: .env",
-		"    environment:",
-		"      - TOKEN=${TOKEN}",
+		"  app:",
+		"    build:",
+		"      context: /opt/stacks/app/src",
+		"    env_file:",
+		"      - ../shared/app.env",
+		"      - path: /srv/conf/extra.env",
+		"        required: false",
 		"    volumes:",
-		"      - data:/data",
-		"      - /cache",
-		"      - type: volume",
-		"        source: data",
-		"        target: /more",
-		"  remote:",
-		"    build: https://github.com/example/app.git#main",
+		"      - /opt/stacks/app/data:/data",
+		"      - ./cache:/cache:ro",
+		"      - /srv/media/movies:/movies:ro",
+		"      - /srv/other:/other",
+		"      - db:/var/lib/db",
+		"      - /var/run/docker.sock:/var/run/docker.sock",
+		"      - type: bind",
+		"        source: /srv/media",
+		"        target: /media",
+		"      - ${DATA:-/srv/media}:/x",
+		"configs:",
+		"  site:",
+		"    file: /opt/stacks/app/site.conf",
 		"volumes:",
-		"  data:",
+		"  db:",
 		"",
 	].join("\n");
-	expect(localFileReferences(source)).toEqual([]);
+	const moved: Record<string, string> = { "/srv/media": "/mnt/pool/media", "/opt/stacks/shared": "/srv/shared" };
+	const place = (path: string) => {
+		for (const [from, to] of Object.entries(moved)) if (path === from || path.startsWith(`${from}/`)) return to + path.slice(from.length);
+		return null;
+	};
+	expect(relocateLocalPaths(source, "/opt/stacks/app", place)).toBe(
+		[
+			"# kept",
+			"services:",
+			"  app:",
+			"    build:",
+			"      context: ./src",
+			"    env_file:",
+			"      - /srv/shared/app.env",
+			"      - path: /srv/conf/extra.env",
+			"        required: false",
+			"    volumes:",
+			"      - ./data:/data",
+			"      - ./cache:/cache:ro",
+			"      - /mnt/pool/media/movies:/movies:ro",
+			"      - /srv/other:/other",
+			"      - db:/var/lib/db",
+			"      - /var/run/docker.sock:/var/run/docker.sock",
+			"      - type: bind",
+			"        source: /mnt/pool/media",
+			"        target: /media",
+			"      - ${DATA:-/srv/media}:/x",
+			"configs:",
+			"  site:",
+			"    file: ./site.conf",
+			"volumes:",
+			"  db:",
+			"",
+		].join("\n"),
+	);
+	const untouched = "services:\n  app:\n    image: x # note\n    volumes:\n      - ./data:/data\n      - /srv/other:/other\n";
+	expect(relocateLocalPaths(untouched, "/opt/stacks/app", () => null)).toBe(untouched);
+	expect(relocateLocalPaths("not: [valid", "/opt/stacks/app", () => "/x")).toBe("not: [valid");
 });
 
-test("files read from next to the compose file are listed", () => {
+test("other compose files pulled in by include or extends are listed", () => {
 	const source = [
 		"include:",
 		"  - other.yaml",
 		"services:",
 		"  app:",
-		"    build:",
-		"      context: ./app",
-		"    env_file:",
-		"      - path: ./.env",
-		"      - path: ./secrets.env",
-		"        required: false",
-		"    label_file: labels",
+		"    build: ./app",
+		"    env_file: ./app.env",
 		"    extends:",
 		"      file: base.yaml",
 		"      service: base",
-		"    volumes:",
-		"      - ./config:/config",
-		"      - ${DATA_DIR}:/data",
-		"      - type: bind",
-		"        source: /srv",
-		"        target: /srv",
-		"configs:",
-		"  site:",
-		"    file: ./site.conf",
-		"  inline:",
-		"    content: hello",
-		"secrets:",
-		"  key:",
-		"    file: key.txt",
+		"  web:",
+		"    extends: app",
 		"",
 	].join("\n");
-	expect(localFileReferences(source)).toEqual([
-		"It includes other compose files.",
-		'Config "site" reads a file.',
-		'Secret "key" reads a file.',
-		'Service "app" builds from a local folder.',
-		'Service "app" reads env_file ./secrets.env.',
-		'Service "app" reads a label file.',
-		'Service "app" extends a service from another file.',
-		'Service "app" bind mounts a folder from the host.',
-	]);
+	expect(otherComposeFiles(source)).toEqual(["It includes other compose files.", 'Service "app" extends a service from another file.']);
+	expect(otherComposeFiles("services:\n  a:\n    image: x\n    volumes:\n      - ./data:/data\n")).toEqual([]);
 });
 
 test("services that Docker restarts after a reboot even when stopped are listed", () => {

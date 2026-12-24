@@ -1,5 +1,6 @@
 import type { SystemReport } from "../shared/protocol.ts";
 import { audit } from "./db/audit.ts";
+import { getHost } from "./db/hosts.ts";
 import type { Hub } from "./hub.ts";
 import { LiveJobs } from "./jobs.ts";
 import { ApiError } from "./lib/errors.ts";
@@ -69,7 +70,8 @@ export class SystemUpdates {
 		if (this.jobs.running(key)) throw new ApiError(409, "busy", "An upgrade already runs on this host.");
 		const report = this.hub.system(hostId);
 		if (report && !report.permitted) throw new ApiError(409, "not_root", "The agent does not run as root, so it cannot install packages.");
-		const job = this.jobs.begin(key);
+		const host = await getHost(hostId);
+		const job = this.jobs.begin(key, { title: `System update on ${host?.name ?? "a host"}`, href: `/hosts/${hostId}/system/upgrade`, hostIds: [hostId] });
 		let ended = false;
 		const end = async (error: string | null) => {
 			if (ended) return;

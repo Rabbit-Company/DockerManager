@@ -8,6 +8,7 @@ import { config } from "../../config.ts";
 import { audit } from "../../db/audit.ts";
 import { enrollHost, getHost, verifyAgent } from "../../db/hosts.ts";
 import type { Hub, Socket } from "../../hub.ts";
+import type { Relay } from "../../relay.ts";
 import { logger } from "../../lib/logger.ts";
 import { can, canSeeHost, mayWatch, sessionAccess, type Access } from "../../permissions.ts";
 import type { AppContext, AppState } from "../../types.ts";
@@ -177,7 +178,7 @@ echo "The agent is running. Check it with: systemctl status rabbithop-agent"
 `;
 }
 
-export function agentRoutes(app: Web<AppState>, hub: Hub): void {
+export function agentRoutes(app: Web<AppState>, hub: Hub, relay?: Relay): void {
 	/** Upgrades are only allowed on the two socket paths, each with its own check. */
 	app.use(async (ctx: AppContext, next) => {
 		if (ctx.req.headers.get("upgrade")?.toLowerCase() !== "websocket") return next();
@@ -213,6 +214,26 @@ export function agentRoutes(app: Web<AppState>, hub: Hub): void {
 		hub.disconnect(result.hostId, 4002, "enrolled again");
 		await audit({ userId: null, hostId: result.hostId, action: "agent.enroll", target: hostname, ip: clientIp(ctx) });
 		return json(result);
+	});
+
+	/** One part of a direct transfer between two agents that cannot reach each other. */
+	const relayPart = async (ctx: AppContext): Promise<{ hostId: number; session: string; seq: number; part: number } | Response> => {
+		const hostId = await agentFromRequest(ctx.req);
+		if (hostId === null) return json({ error: "unauthorized", message: "This agent is not enrolled." }, 401);
+		const { session = "", seq = "", part = "" } = ctx.params;
+		if (!relay || !/^[A-Za-z0-9_-]{16,64}$/.test(session) || !/^[1-9]\d{0,8}$/.test(seq) || !/^(0|[1-9]\d{0,8})$/.test(part))
+			return json({ error: "not_found", message: "Unknown transfer." }, 404);
+		return { hostId, session, seq: Number(seq), part: Number(part) };
+	};
+	app.post("/api/agent/relay/:session/:seq/:part", async (ctx) => {
+		const at = await relayPart(ctx);
+		if (at instanceof Response) return at;
+		return relay!.post(at.hostId, at.session, at.seq, at.part, new URL(ctx.req.url).searchParams.get("last") === "1", ctx.req.body);
+	});
+	app.get("/api/agent/relay/:session/:seq/:part", async (ctx) => {
+		const at = await relayPart(ctx);
+		if (at instanceof Response) return at;
+		return relay!.get(at.hostId, at.session, at.seq, at.part);
 	});
 
 	app.get(AGENT_SOCKET, () => json({ error: "upgrade_required", message: "Connect with a WebSocket." }, 426));

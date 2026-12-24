@@ -3,7 +3,9 @@ import { createHmac, hkdfSync } from "node:crypto";
 import { chmod, chown, lchown, lstat, lutimes, mkdir, open, readdir, readlink, realpath, rmdir, stat, symlink, utimes } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
 import type { DestinationConfig, ShareBackupResult, SnapshotListEntry } from "../../shared/protocol.ts";
+import type { JobProgress } from "../../shared/progress.ts";
 import { bytes as formatBytes } from "../../shared/units.ts";
+import { measure } from "../measure.ts";
 import { BackupIntegrityError, decodeKey, decryptStream, encryptStream } from "./crypto.ts";
 import { openStore, type Store, type StoreWriter } from "./stores.ts";
 
@@ -293,6 +295,7 @@ export async function backupFolder(
 	say: (text: string) => void,
 	openTarget: (config: DestinationConfig) => Promise<Store> = openStore,
 	now = new Date(),
+	report: (progress: JobProgress) => void = () => {},
 ): Promise<ShareBackupResult> {
 	const rootInfo = await lstat(input.root);
 	if (!rootInfo.isDirectory()) throw new Error(`${input.root} is not a folder.`);
@@ -357,7 +360,13 @@ export async function backupFolder(
 			if (notes.length < 50) notes.push(text);
 		};
 		let lastProgress = Date.now();
+		// The size of the share is measured beside the backup, for the share done once it is known.
+		let estimate: number | null = null;
+		void measure([input.root]).then((size) => (estimate = size));
+		/** Bytes read of the file being read now, so a large file moves the bar too. */
+		let reading = 0;
 		const progress = () => {
+			report({ done: result.bytes + reading, total: estimate, unit: "bytes", label: `${result.files.toLocaleString("en")} file(s) read` });
 			if (Date.now() - lastProgress < PROGRESS_MS) return;
 			lastProgress = Date.now();
 			say(`  ${result.files} file(s), ${formatBytes(result.bytes)} so far, ${formatBytes(result.newBytes)} new\n`);
@@ -385,6 +394,7 @@ export async function backupFolder(
 					const id = chunkId(idKey, data);
 					ids.push(id);
 					offset += filled;
+					reading = offset;
 					if (!known.has(id)) {
 						known.add(id);
 						result.newBytes += filled;
@@ -472,6 +482,7 @@ export async function backupFolder(
 					await index!.line({ ...base, t: "f", s: size, ct: info.ctimeMs, i: info.ino, c: ids } satisfies SnapshotEntry);
 					result.files++;
 					result.bytes += size;
+					reading = 0;
 					progress();
 				} else note(`${path} is a device, socket or pipe`);
 			}

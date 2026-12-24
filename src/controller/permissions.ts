@@ -81,6 +81,8 @@ const RULES: [Method, RegExp, Rule][] = [
 
 	// UPS units power many hosts at once.
 	["GET", /^\/ups(\/.*)?$/, { level: "view", wide: true }],
+	// Checks open a port on agents for a moment and send test data between them, so they run, not reconfigure.
+	["POST", /^\/network\/check$/, { level: "operate" }],
 ];
 
 export function requiredRule(method: string, path: string): Rule {
@@ -185,7 +187,8 @@ const JOB_TOPIC = /^(deploy|backup|task|move|transfer|sharebackup|sharetask):(\d
 
 /** Whether a live socket may follow a topic. The topic of every host's metrics is only for accounts that see every host. */
 export async function mayWatch(access: Access, topic: string): Promise<boolean> {
-	if (topic === "hosts" || topic === "alerts") return true;
+	// These topics only say something changed; each account fetches again the part it may see.
+	if (topic === "hosts" || topic === "alerts" || topic === "activity" || topic === "network") return true;
 	if (topic === "metrics") return access.allHosts;
 	const host = HOST_TOPIC.exec(topic);
 	if (host) return canSeeHost(access, Number(host[2]));

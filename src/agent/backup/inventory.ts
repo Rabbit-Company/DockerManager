@@ -1,5 +1,6 @@
 import { lstat, readFile, stat } from "node:fs/promises";
-import { dirname, isAbsolute, normalize, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { hostProvidedPath } from "../../shared/paths.ts";
 import { parseDocument } from "yaml";
 
 export interface LocalReference {
@@ -18,10 +19,7 @@ const object = (value: unknown): Record<string, unknown> =>
 const entries = (value: unknown): unknown[] => (Array.isArray(value) ? value : value === undefined ? [] : [value]);
 const text = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
 const remote = (value: string): boolean => /^(https?:\/\/|git@|ssh:\/\/|git:\/\/|docker-image:\/\/)/.test(value);
-export const hostProvidedPath = (value: string): boolean =>
-	/^\/(proc|sys|dev|run|var\/run|boot|usr|bin|sbin|lib|lib64)(\/|$)|^\/(tmp)?$|^\/tmp\/\.X11-unix|^\/var\/lib\/(docker|containers)(\/|$)|^\/etc\/(localtime|timezone|hosts|hostname|resolv\.conf)$|^\/etc$/.test(
-		normalize(value),
-	) || value.endsWith(".sock");
+export { hostProvidedPath } from "../../shared/paths.ts";
 
 /** Local inputs read by Compose in addition to the mounted data reported by the runtime. */
 export async function composeReferences(directory: string, file: string): Promise<ComposeInventory> {

@@ -29,9 +29,12 @@ import type { SampleBuffer } from "./metrics.ts";
 import { readListeners, readSshSessions, type Firewall } from "./firewall.ts";
 import { parseRules, formatRule, MAX_SSH_ALLOW, parseSshAllow, type FirewallPolicy } from "../shared/firewall.ts";
 import type { RunParams, StackAction, StackService } from "./stacks.ts";
-import { deleteBackup, listItems, restoreBackup, runBackup, testDestination, verifyBackup, type BackupRuntime } from "./backup/runner.ts";
+import { checkRestorePaths, deleteBackup, listItems, restoreBackup, runBackup, testDestination, verifyBackup, type BackupRuntime } from "./backup/runner.ts";
 import { backupFolder, browseSnapshot, ownerOf, pruneRepo, restoreFolder, safeRelative, verifySnapshot } from "./backup/repo.ts";
-import type { BackupItem, BackupMode, DestinationConfig, Listener } from "../shared/protocol.ts";
+import type { BackupItem, BackupMode, DestinationConfig, Listener, SyncSourceItem, SyncTargetItem } from "../shared/protocol.ts";
+import type { JobProgress } from "../shared/progress.ts";
+import { closeListener, controllerCheck, internetChecks, openListener, probe } from "./net.ts";
+import { chooseTransport, closeReceiver, forgetSent, openReceiver, receive, relayStream, sendItems } from "./sync.ts";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { AgentState } from "./state.ts";
@@ -41,6 +44,8 @@ const DEAD_AFTER_MS = 45_000;
 const RESNAPSHOT_MS = 60_000;
 const SNAPSHOT_DEBOUNCE_MS = 500;
 const LOG_FLUSH_MS = 100;
+/** Agents report a job's progress at most this often. */
+const PROGRESS_MS = 1000;
 const MAX_LOG_STREAMS = 20;
 const REPLAY_BATCH = 360;
 const STREAM_ID = /^[a-zA-Z0-9_-]{8,64}$/;
@@ -178,7 +183,7 @@ export class AgentSession {
 	 * Runs one job on a share's backup folder at a time. The controller has its own lock, but it lets go when the agent
 	 * drops off while the job goes on here; a deletion started then must not remove pieces a running backup still adds.
 	 */
-	private repoJob(repo: string, stream: string, task: (push: (text: string) => void) => Promise<unknown>): void {
+	private repoJob(repo: string, stream: string, task: (push: (text: string) => void, progress: (progress: JobProgress) => void) => Promise<unknown>): void {
 		if (this.repoJobs.has(repo)) throw new Error("A backup, restore or check of this share is still running on the host. Try again when it ends.");
 		this.repoJobs.add(repo);
 		this.pipe(stream, task, () => this.repoJobs.delete(repo));
@@ -436,6 +441,73 @@ export class AgentSession {
 				}
 				return { existing } satisfies Methods["backup.volume.check"]["result"];
 			}
+			case "backup.paths": {
+				const paths = params.paths;
+				if (!Array.isArray(paths) || paths.length > 500 || paths.some((path) => typeof path !== "string" || path.length > 4096)) throw new Error("Bad paths.");
+				return { paths: await checkRestorePaths(paths as string[]) } satisfies Methods["backup.paths"]["result"];
+			}
+			case "net.ping":
+				return { ok: true } satisfies Methods["net.ping"]["result"];
+			case "net.internet":
+				return { checks: await internetChecks() } satisfies Methods["net.internet"]["result"];
+			case "net.controller":
+				return { check: await controllerCheck(this.state.controller) } satisfies Methods["net.controller"]["result"];
+			case "net.listen":
+				return openListener(String(params.id ?? ""), String(params.token ?? "")) satisfies Methods["net.listen"]["result"];
+			case "net.unlisten":
+				closeListener(String(params.id ?? ""));
+				return { ok: true } satisfies Methods["net.unlisten"]["result"];
+			case "net.probe":
+				return (await probe(
+					String(params.id ?? ""),
+					(Array.isArray(params.urls) ? params.urls : []).map(String),
+					String(params.token ?? ""),
+				)) satisfies Methods["net.probe"]["result"];
+			case "sync.check":
+				return { ok: true } satisfies Methods["sync.check"]["result"];
+			case "sync.open":
+				return (await openReceiver(this.backupRuntime(), {
+					session: String(params.session ?? ""),
+					key: String(params.key ?? ""),
+					token: String(params.token ?? ""),
+					directory: String(params.directory ?? ""),
+					items: (Array.isArray(params.items) ? params.items : []) as SyncTargetItem[],
+				})) satisfies Methods["sync.open"]["result"];
+			case "sync.send": {
+				const stream = streamId(params.stream);
+				const runtime = this.backupRuntime();
+				const session = String(params.session ?? "");
+				const token = String(params.token ?? "");
+				const urls = (Array.isArray(params.urls) ? params.urls : [])
+					.map(String)
+					.filter((url) => /^http:\/\/[0-9.]{7,15}:\d{1,5}$/.test(url))
+					.slice(0, 32);
+				const input = {
+					session,
+					key: String(params.key ?? ""),
+					phase: (params.phase === 2 ? 2 : 1) as 1 | 2,
+					items: (Array.isArray(params.items) ? params.items : []) as SyncSourceItem[],
+				};
+				const link = { controller: this.state.controller, hostId: this.state.hostId, secret: this.state.secret };
+				this.pipe(stream, async (push, progress) => sendItems(runtime, await chooseTransport(urls, session, token, link), input, push, progress));
+				return { ok: true };
+			}
+			case "sync.pull": {
+				const session = String(params.session ?? "");
+				const seq = Number(params.seq);
+				if (!Number.isSafeInteger(seq) || seq < 1) throw new Error("Bad part.");
+				const link = { controller: this.state.controller, hostId: this.state.hostId, secret: this.state.secret };
+				const result = await receive(this.backupRuntime(), session, relayStream(link, session, seq));
+				this.scheduleSnapshot();
+				return result satisfies Methods["sync.pull"]["result"];
+			}
+			case "sync.close":
+				closeReceiver(String(params.session ?? ""));
+				this.scheduleSnapshot();
+				return { ok: true };
+			case "sync.forget":
+				forgetSent(String(params.session ?? ""));
+				return { ok: true };
 			case "backup.run": {
 				const stream = streamId(params.stream);
 				const runtime = this.backupRuntime();
@@ -450,7 +522,7 @@ export class AgentSession {
 					mode: (params.mode === "live" ? "live" : "stop") as BackupMode,
 					host: hostname(),
 				};
-				this.pipe(stream, (push) => runBackup(runtime, input, push));
+				this.pipe(stream, (push, progress) => runBackup(runtime, input, push, undefined, progress));
 				return { ok: true };
 			}
 			case "backup.restore": {
@@ -468,8 +540,8 @@ export class AgentSession {
 							? (params.mappings as Record<string, string>)
 							: {},
 				};
-				this.pipe(stream, async (push) => {
-					await restoreBackup(runtime, input, push);
+				this.pipe(stream, async (push, progress) => {
+					await restoreBackup(runtime, input, push, undefined, progress);
 					this.scheduleSnapshot();
 				});
 				return { ok: true };
@@ -477,7 +549,7 @@ export class AgentSession {
 			case "backup.verify": {
 				const stream = streamId(params.stream);
 				const input = { destination: params.destination as DestinationConfig, key: String(params.key ?? ""), set: String(params.set ?? "") };
-				this.pipe(stream, (push) => verifyBackup(input, push));
+				this.pipe(stream, (push, progress) => verifyBackup(input, push, undefined, progress));
 				return { ok: true };
 			}
 			case "backup.delete":
@@ -490,7 +562,7 @@ export class AgentSession {
 				const target = repoTarget(params);
 				const root = await this.sharedFolder(params.share);
 				const input = { ...target, root, share: String(params.share), host: hostname(), excludeRecycle: params.excludeRecycle !== false };
-				this.repoJob(target.repo, stream, (push) => backupFolder(input, push));
+				this.repoJob(target.repo, stream, (push, progress) => backupFolder(input, push, undefined, undefined, progress));
 				return { ok: true };
 			}
 			case "sharebackup.restore": {
@@ -729,9 +801,33 @@ export class AgentSession {
 	}
 
 	/** Sends a task's output in batches, then a stream.end with its error if it failed. */
-	private pipe(stream: string, task: (push: (text: string) => void) => Promise<unknown>, onDone?: () => void, job = true): void {
+	private pipe(
+		stream: string,
+		task: (push: (text: string) => void, progress: (progress: JobProgress) => void) => Promise<unknown>,
+		onDone?: () => void,
+		job = true,
+	): void {
 		if (job) runningJobs++;
 		let pending = "";
+		let lastProgress = 0;
+		let heldProgress: JobProgress | null = null;
+		let progressTimer: ReturnType<typeof setTimeout> | null = null;
+		const sendProgress = () => {
+			progressTimer = null;
+			if (!heldProgress) return;
+			lastProgress = Date.now();
+			this.send({ type: "stream.progress", stream, progress: heldProgress });
+			heldProgress = null;
+		};
+		// At most one report a second; the latest one wins. One after a quiet second goes at once, so a job that ends
+		// sooner than a timer still reports where it started.
+		const progress = (value: JobProgress) => {
+			heldProgress = value;
+			if (progressTimer) return;
+			const wait = PROGRESS_MS - (Date.now() - lastProgress);
+			if (wait <= 0) sendProgress();
+			else progressTimer = setTimeout(sendProgress, wait);
+		};
 		const flush = () => {
 			if (pending.length === 0) return;
 			this.send({ type: "stream", stream, data: pending });
@@ -741,7 +837,7 @@ export class AgentSession {
 		task((text) => {
 			pending += text;
 			if (pending.length > 64_000) flush();
-		})
+		}, progress)
 			.then(
 				(result) => (result === undefined ? {} : { result }),
 				(err: Error) => ({ error: err.message }),
@@ -749,6 +845,7 @@ export class AgentSession {
 			.then((end) => {
 				if (job) runningJobs--;
 				clearInterval(timer);
+				if (progressTimer) clearTimeout(progressTimer);
 				flush();
 				onDone?.();
 				this.send({ type: "stream.end", stream, ...end });

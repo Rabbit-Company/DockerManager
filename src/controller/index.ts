@@ -1,3 +1,5 @@
+import { NetworkChecks } from "./network.ts";
+import { networkRoutes } from "./routes/web/network.ts";
 import { Web } from "@rabbit-company/web";
 import { bodyLimit } from "@rabbit-company/web-middleware/body-limit";
 import { ipExtract } from "@rabbit-company/web-middleware/ip-extract";
@@ -158,6 +160,7 @@ export function createApp(
 	shares: ShareOperations = new ShareOperations(hub),
 	ups: UpsWatcher = new UpsWatcher(hub),
 	shareBackups: ShareBackups = new ShareBackups(hub),
+	network: NetworkChecks = new NetworkChecks(hub, (topic, data) => hub.publish(topic, data)),
 ): Web<AppState> {
 	firewall.onReverted = (hostId, detail) => void alerting.firewallReverted(hostId, detail).catch(() => {});
 	connectAlerts(alerting, deployments, backups, updates, shareBackups);
@@ -170,7 +173,7 @@ export function createApp(
 			logger,
 			preset: "standard",
 			includeRemoteAddress: true,
-			excludePaths: ["/health", /^\/assets\//, "/ws", "/api/agent/ws", /^\/invite\//],
+			excludePaths: ["/health", /^\/assets\//, "/ws", "/api/agent/ws", /^\/api\/agent\/relay\//, /^\/invite\//],
 		}),
 	);
 	app.use(async (ctx, next) => {
@@ -184,7 +187,8 @@ export function createApp(
 	app.use(sameOrigin());
 	app.use(permissions());
 	/** File uploads stream through to the agent piece by piece and have their own limit. */
-	const isUpload = (ctx: { req: Request }) => /^\/hosts\/\d+\/shares\/\d+\/files\/upload$/.test(new URL(ctx.req.url).pathname);
+	const isUpload = (ctx: { req: Request }) =>
+		/^\/(hosts\/\d+\/shares\/\d+\/files\/upload|api\/agent\/relay\/[^/]+\/\d+\/\d+)$/.test(new URL(ctx.req.url).pathname);
 	app.use(bodyLimit<AppState>({ maxSize: "64kb", skip: (ctx) => ctx.req.method === "GET" || ctx.req.method === "HEAD" || isUpload(ctx) }));
 	const posts = (windowMs: number, max: number) =>
 		rateLimit<AppState>({
@@ -225,7 +229,7 @@ export function createApp(
 		app.get(asset.path, () => new Response(asset.body, { headers: { "Content-Type": asset.type, "Cache-Control": "public, max-age=31536000, immutable" } }));
 	}
 
-	agentRoutes(app, hub);
+	agentRoutes(app, hub, backups.relay);
 	accountRoutes(app);
 	accountsRoutes(app, hub);
 	settingsRoutes(app, hub);
@@ -241,6 +245,7 @@ export function createApp(
 	upsRoutes(app, hub, ups);
 	fileRoutes(app, hub);
 	hostRoutes(app, hub, updates, firewall, system, shares, ups);
+	networkRoutes(app, hub, network);
 
 	app.onNotFound((ctx) => {
 		if (wantsJson(ctx.req)) return ctx.json({ error: "not_found", message: "Unknown endpoint." }, 404);
@@ -277,6 +282,8 @@ if (import.meta.main) {
 	server = await app.listen({
 		port: config.server.port,
 		hostname: config.server.hostname,
+		// A transfer that goes through the controller can wait longer than Bun's default of 10 seconds for its next part.
+		bun: { idleTimeout: 120 } as Record<string, unknown>,
 		onListen: ({ port, hostname }) => logger.info(`${APP_NAME} ${VERSION} listening on http://${hostname}:${port}, public address ${config.server.domain}`),
 	});
 	if (await needsSetup()) setupToken();

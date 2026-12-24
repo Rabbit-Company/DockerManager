@@ -90,6 +90,25 @@ describe("running compose", () => {
 		await expect(service.prepare({ ...target, action: "prepare" })).rejects.toThrow("already has files");
 	});
 
+	test("a transfer with folders writes the files first and creates the containers after they are restored", async () => {
+		const target = { ...files, name: "staged" };
+		const dir = join(root, "stacks", "staged");
+		let output = "";
+		await service.run({ ...target, action: "stage" }, await service.prepare({ ...target, action: "stage" }), (text) => (output += text));
+		expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(files.compose);
+		expect(output).not.toContain("$ docker compose");
+		await expect(service.prepare({ ...target, action: "stage" })).rejects.toThrow("already has files");
+		writeFileSync(join(dir, "compose.yaml"), "services:\n  old:\n    image: from-the-source\n");
+		output = "";
+		const create = { ...target, directory: dir, action: "create" as const };
+		await service.run(create, await service.prepare(create), (text) => (output += text));
+		expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(files.compose);
+		expect(output).toContain("$ docker compose config --quiet");
+		expect(output).toMatch(/\$ docker compose create\n/);
+		expect(output).not.toContain("--no-build");
+		expect(output).not.toContain("up --detach");
+	});
+
 	test("other actions need files on the host first", async () => {
 		await expect(service.prepare({ ...files, name: "never", action: "stop" })).rejects.toThrow("Deploy it first");
 	});

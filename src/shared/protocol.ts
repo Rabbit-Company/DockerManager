@@ -1,5 +1,6 @@
 import type { FileList } from "./files.ts";
 import type { PowerConfig, PowerState } from "./ups.ts";
+import { isJobProgress, type JobProgress } from "./progress.ts";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -174,6 +175,26 @@ export interface BackupItem {
 
 export type BackupMode = "stop" | "live";
 
+/** Something a direct transfer sends: a folder or file by its path, or a named volume. */
+export interface SyncSourceItem {
+	id: string;
+	kind: "bind" | "file" | "volume";
+	label: string;
+	path?: string;
+	volume?: string;
+}
+
+/** Where a direct transfer writes an item on the new host. */
+export interface SyncTargetItem {
+	id: string;
+	kind: "bind" | "file" | "volume";
+	path?: string;
+	volume?: string;
+}
+
+/** What is at a path a transfer would restore to: nothing, an empty folder, something else, a mount point, or a path that is not allowed. */
+export type PathState = "missing" | "empty" | "used" | "mount" | "unsafe";
+
 export interface BackupResultItem {
 	id: string;
 	kind: BackupItemKind;
@@ -242,6 +263,30 @@ export interface LogWindowResult {
 }
 
 /** Commands the controller may ask an agent to run, with their parameters and results. */
+/** One check, as the network page shows it. */
+export interface NetCheck {
+	/** Such as "Docker Hub". */
+	name: string;
+	/** What was reached, such as registry-1.docker.io. */
+	target: string;
+	ok: boolean;
+	/** How long it took, in milliseconds. */
+	ms: number | null;
+	/** What came back, or why it failed. */
+	detail: string;
+}
+
+export interface ProbeResult {
+	ok: boolean;
+	/** The address that answered. */
+	url: string | null;
+	/** The shortest of a few round trips, in milliseconds. */
+	ms: number | null;
+	/** Megabits a second sent to the other agent, in the direction transfers go. */
+	mbps: number | null;
+	error: string | null;
+}
+
 export interface Methods {
 	"container.action": { params: { id: string; action: ContainerAction; removeVolumes?: boolean }; result: { ok: true } };
 	"container.inspect": { params: { id: string }; result: ContainerDetail };
@@ -263,6 +308,28 @@ export interface Methods {
 	/** Complete inventory, unavailable on agents that only know directory bind mounts. */
 	"backup.inventory": { params: { project: string; directory: string | null; file: string }; result: BackupItem[] };
 	"backup.volume.check": { params: { names: string[] }; result: { existing: string[] } };
+	/** Whether folders and files a transfer would restore are free on this host. */
+	"backup.paths": { params: { paths: string[] }; result: { paths: { path: string; state: PathState }[] } };
+	/** Whether this agent can send and receive direct transfers. */
+	"net.ping": { params: Record<string, never>; result: { ok: true } };
+	"net.internet": { params: Record<string, never>; result: { checks: NetCheck[] } };
+	"net.controller": { params: Record<string, never>; result: { check: NetCheck } };
+	"net.listen": { params: { id: string; token: string }; result: { port: number; addresses: string[] } };
+	"net.unlisten": { params: { id: string }; result: { ok: true } };
+	"net.probe": { params: { id: string; token: string; urls: string[] }; result: ProbeResult };
+	"sync.check": { params: Record<string, never>; result: { ok: true } };
+	"sync.open": {
+		params: { session: string; key: string; token: string; directory: string; items: SyncTargetItem[] };
+		result: { port: number; addresses: string[] };
+	};
+	"sync.send": {
+		params: { stream: string; session: string; key: string; token: string; urls: string[]; phase: 1 | 2; items: SyncSourceItem[] };
+		result: { ok: true };
+	};
+	/** Reads one item's data from the controller's relay and applies it. */
+	"sync.pull": { params: { session: string; seq: number }; result: { item: string; bytes: number } };
+	"sync.close": { params: { session: string }; result: { ok: true } };
+	"sync.forget": { params: { session: string }; result: { ok: true } };
 	"backup.run": {
 		params: BackupTarget & { stream: string; project: string; directory: string | null; file: string; items: BackupItem[]; mode: BackupMode };
 		result: { ok: true };
@@ -320,7 +387,7 @@ export interface Methods {
 	"stack.run": {
 		params: StackFilesParams & {
 			stream: string;
-			action: "deploy" | "upgrade" | "prepare" | "start" | "stop" | "restart" | "down" | "pull" | "run";
+			action: "deploy" | "upgrade" | "prepare" | "stage" | "create" | "start" | "stop" | "restart" | "down" | "pull" | "run";
 			healthTimeout?: number;
 			/** For run: the service to run on its own. */
 			service?: string;
@@ -571,6 +638,7 @@ export type AgentMessage =
 	| { type: "res"; id: number; ok: false; error: string }
 	| { type: "stream"; stream: string; data: string }
 	| { type: "stream.end"; stream: string; error?: string; result?: unknown }
+	| { type: "stream.progress"; stream: string; progress: JobProgress }
 	| { type: "metrics"; samples: MetricsSample[] }
 	| { type: "disk"; disk: DiskUsage }
 	| { type: "storage"; storage: StorageReport }
@@ -598,7 +666,22 @@ export function consoleSize(cols: unknown, rows: unknown): { cols: number; rows:
 	return { cols: c, rows: r };
 }
 
-const AGENT_TYPES = new Set(["hello", "snapshot", "event", "res", "stream", "stream.end", "metrics", "disk", "storage", "system", "ups", "firewall", "ping"]);
+const AGENT_TYPES = new Set([
+	"hello",
+	"snapshot",
+	"event",
+	"res",
+	"stream",
+	"stream.end",
+	"stream.progress",
+	"metrics",
+	"disk",
+	"storage",
+	"system",
+	"ups",
+	"firewall",
+	"ping",
+]);
 const CONTROLLER_TYPES = new Set(["req", "pong", "welcome", "stream.input", "stream.resize"]);
 
 function parse(raw: string | Buffer, types: Set<string>): Record<string, unknown> | null {
@@ -638,6 +721,9 @@ export function parseAgentMessage(raw: string | Buffer): AgentMessage | null {
 			break;
 		case "stream.end":
 			if (typeof message.stream !== "string") return null;
+			break;
+		case "stream.progress":
+			if (typeof message.stream !== "string" || !isJobProgress(message.progress)) return null;
 			break;
 		case "metrics":
 			if (!Array.isArray(message.samples) || message.samples.length > 2000) return null;

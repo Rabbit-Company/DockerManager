@@ -22,6 +22,8 @@ Agents connect out to the controller, so hosts behind NAT work and no agent port
 - List and install operating system updates and reboot hosts
 - Container details: health, restarts, image, ports with their bind address, mounts, networks and environment variable names (never their values)
 - Published ports marked public or local, and every program listening on the host
+- An activity menu in the header with every backup, restore, transfer, deploy and update that is running, with its progress, speed and time left, and a message when one finishes
+- Network checks: how each agent reaches the controller and the internet (DNS, Docker Hub, GitHub), and a grid of the direct paths between agents with their round trip and speed
 
 **Monitoring**
 
@@ -63,7 +65,7 @@ Agents connect out to the controller, so hosts behind NAT work and no agent port
 - A schedule and retention per stack, with verify and restore
 - Incremental, encrypted backups of whole SMB and NFS shares to S3 (AWS, Cloudflare R2, Backblaze B2, Wasabi), SMB, NFS or a folder: only changed files are read and uploaded, and identical data is stored once
 - A recovery key that decrypts backups without the controller
-- Moving a stack to another host in one step, with its volumes and its backup plan
+- Moving a stack to another host in one step, with its volumes, its folders on the host and its backup plan, directly between the hosts with a short stop or through a backup
 
 **Firewall**
 
@@ -92,10 +94,6 @@ Agents connect out to the controller, so hosts behind NAT work and no agent port
 - Change your password or move to a new authenticator app, and sign out other browsers
 - Agents connect out to the controller, so no port is opened on the hosts
 - Secrets and .env files encrypted at rest
-
-## Roadmap
-
-- Transfers of stacks with bind mounted folders
 
 ## Requirements
 
@@ -175,7 +173,7 @@ Back up `/var/lib/rabbithop`, or the `data` volume with Docker, before you updat
 
 The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "RabbitHop update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v1.3.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v1.4.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -404,11 +402,32 @@ rabbithop-agent restore-share --key <recovery key> --repo ./media-3-k2Jx9q --sna
 
 ## Transfer between hosts
 
-Open a stack and choose **Transfer**. Pick another online host and a backup destination both hosts can reach. RabbitHop checks the target and that both hosts can reach the destination, stops the source, backs up the stack files and named volumes, verifies and restores them on the target, then starts the target and waits for its healthchecks. It then removes the stopped source containers without removing their volumes or stack files. This prevents a restart policy from starting the old copy after a host reboot. To check the new copy before anything is removed, choose **Keep the old containers stopped**. Remove the old stack later with **Take it down first** checked. Services with `restart: always` start again when the old host reboots, even when stopped, so the Transfer page warns about them. If a step fails, RabbitHop stops the target and tries to restart the source. The backup is kept either way.
+Open a stack and choose **Transfer**. Pick another online host and how the data travels.
+
+**Directly between the hosts**, the default, needs no backup destination. RabbitHop writes the stack files on the target, copies the folders and files the stack reads from the host, creates the containers without starting them, and copies the named volumes, all while the source keeps running. Then it stops the source and sends only what changed since: new and changed files, and the removal of deleted ones. The stack is down only for that last pass and the start of the target, which is short when little changed. A file that changed is sent whole, so a large database file that is written often is sent again. The target opens a port for this one transfer and the source sends to it with a token and a key made for the transfer, encrypted with AES-256-GCM. The port closes when the transfer ends. When the source cannot reach the target, for example because the target's firewall blocks the port, the same encrypted data goes through the controller, which passes it from one agent to the other in parts without storing it. No SSH keys are needed, and nothing has to be opened in a firewall. Direct transfers need agent 1.4.0 or newer on both hosts.
+
+**Through a backup destination** stops the source first, backs up the stack files, named volumes and the folders and files the stack reads from the host, verifies and restores them on the target. Both hosts must reach the destination, and the backup is kept.
+
+Either way, RabbitHop then starts the target and waits for its healthchecks. It then removes the stopped source containers without removing their volumes or stack files. This prevents a restart policy from starting the old copy after a host reboot. To check the new copy before anything is removed, choose **Keep the old containers stopped**. Remove the old stack later with **Take it down first** checked. Services with `restart: always` start again when the old host reboots, even when stopped, so the Transfer page warns about them. If a step fails, RabbitHop stops the target and tries to restart the source. The backup is kept either way.
 
 After a successful transfer the backup plan belongs to the stack on the new host, so scheduled backups follow the data, and the update settings of each service are copied. The old stack stays listed with a link to the new copy. Deploying, starting or restarting it is refused, so two copies never run at once. Remove it when the old volumes are no longer needed.
 
-Database files in a named volume are included while the database container is stopped. A database stored only in a container's writable layer is not transferable this way. The transfer checks that recognized database containers have a named volume at their usual data path and that the target mounts the same named volumes. Databases with a custom data path need a manual check. Only the compose file and `.env` are copied, so stacks that read other files from the host cannot be transferred: bind mounted folders, local builds, `env_file` entries other than `.env`, `include`, `extends` from another file, and file based configs and secrets. The Transfer page lists what blocks a stack. Adopted stacks can be transferred. They become managed stacks on the new host, and their folder on the old host is left as it is. Transfers between Docker and Podman are not supported. If the controller stops during a transfer, check both hosts before starting either stack.
+Database files in a named volume or a mounted folder are included while the database container is stopped. A database stored only in a container's writable layer is not transferable this way. The transfer checks that recognized database containers keep their data in a named volume or a mounted folder at their usual data path, and that the target mounts the same named volumes. Databases with a custom data path need a manual check.
+
+Folders and files the stack reads from the host travel with it: bind mounts, build folders, `env_file` and `label_file` entries, and file based configs and secrets. Those inside the stack folder follow it to its folder on the new host. Those outside it keep their path, or go where you type on the Transfer page, and folders inside a moved folder move with it. The compose file on the new host is rewritten to match: a path inside the stack folder becomes relative, and a moved path is replaced. Each path on the new host must be missing or an empty folder, and a file path must be missing, because a transfer never replaces data there. A path that is also written in `.env` or a variable cannot be moved, so keep it or change the stack files first. The target restores the folders before it creates the containers, so Compose finds them in place, and then restores the named volumes. Stacks with folders need the updated agent on the new host. Stacks that `include` other compose files or `extends` a service from another file cannot be transferred, because paths in those files would not change. Adopted stacks can be transferred. They become managed stacks on the new host, and their folder on the old host is left as it is. Transfers between Docker and Podman are not supported. If the controller stops during a transfer, check both hosts before starting either stack.
+
+## Activity
+
+The pulse button in the header opens the jobs that are running: backups and restores of stacks and shares, checks, transfers, deploys, pulls and system updates. Each shows the step it is on, a progress bar, how much is done of how much, the speed and the time left. Jobs whose total is not known yet show a moving bar. The page of each job shows the same bar above its output. Finished jobs stay in the list for 30 minutes, and a message pops up in every open page when one finishes or fails. **Clear finished** hides them in this browser. Accounts limited to some hosts see only jobs on their hosts. Progress needs agent 1.4.0 or newer; older agents still show their jobs, without a bar.
+
+## Network
+
+**Network** in the top bar checks how agents reach the rest of the network. **Run all checks** checks every host, or **Check** one host and the paths to and from it. For each host it shows:
+
+- The round trip over the agent's connection to the controller, and whether the agent reaches the controller's address over HTTP, as transfers through the controller do.
+- A connection to 1.1.1.1 (or 8.8.8.8) by address, a DNS lookup of github.com, and HTTPS to Docker Hub, the GitHub registry and GitHub. Each line says what failed, so a missing route, broken DNS and a blocked registry look different.
+
+The grid below shows every direct path between two agents, from the row's host to the column's host. The receiving agent opens a port for the check only, with a token made for it, and closes it again when the check ends. The sending agent tries each address of the receiver, measures the shortest of a few round trips and sends test data for 5 seconds to measure the speed in the direction a transfer would go. The receiver leaves the first second out, while the connection speeds up, and counts the rest as it arrives. Green is direct, yellow is direct but under 100 Mbit/s, and red has no direct path, so transfers between those two hosts go through the controller. Results stay until the next check or a restart of the controller. Checks need agent 1.4.0 or newer, and operators or admins to run them.
 
 ## Alerts
 
@@ -541,6 +560,7 @@ The agent talks to the Docker socket, which is equal to root on that host. Whoev
 - Agent secrets, join tokens and session tokens are stored only as digests.
 - Forms carry a CSRF token, writes from other origins are refused and the browser socket checks the origin.
 - Environment variable values are never sent to the controller, only their names.
+- Direct transfers and network checks open a port on an agent only while they run, and answer only requests with a token made for them. Transfer data is encrypted and authenticated with a key made for each transfer, and changes are unpacked apart and moved into place without following links.
 - Every action, sign in and failed sign in is in the audit log.
 
 Put the controller behind HTTPS. Over plain HTTP the agent secret and session cookies cross the network in clear text.

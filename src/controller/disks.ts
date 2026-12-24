@@ -96,7 +96,7 @@ export class DiskOperations {
 		launch: (sink: { data: (text: string) => void; end: (error: string | null, result?: unknown) => void }) => Promise<void>,
 		done: (result: unknown) => Promise<string | null>,
 	): Promise<void> {
-		const job = this.jobs.begin(DiskOperations.key(host.id));
+		const job = this.jobs.begin(DiskOperations.key(host.id), { title: `${title} on ${host.name}`, href: `/hosts/${host.id}/disks/job`, hostIds: [host.id] });
 		this.titles.set(host.id, title);
 		let ended = false;
 		const end = async (error: string | null, result?: unknown) => {

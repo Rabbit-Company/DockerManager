@@ -5,7 +5,9 @@ import { firingCount } from "../alerts/state.ts";
 import { newerRelease } from "../release.ts";
 import { html, type SafeHtml } from "./html.ts";
 import { localTimeZone } from "../../shared/output-time.ts";
-import { markDenied, seesAlert } from "../permissions.ts";
+import { markDenied, seesAlert, seesAllHosts, seesHost } from "../permissions.ts";
+import { activities } from "../activity.ts";
+import { activityPanel } from "./pages/activity.ts";
 
 export interface Flash {
 	kind: "ok" | "error";
@@ -27,7 +29,7 @@ export interface TreeHost {
 	projects: { name: string; stackId: number | null; containers: { id: string; name: string; state: string }[] }[];
 }
 
-export type Section = "alerts" | "updates" | "backups" | "ups" | "audit" | "settings" | "accounts";
+export type Section = "alerts" | "updates" | "backups" | "network" | "ups" | "audit" | "settings" | "accounts";
 
 export interface ShellOptions {
 	title: string;
@@ -147,6 +149,8 @@ const ICONS = {
 	backups: "M3.5 4.5h13v3.5h-13zM4.5 8v7.5h11V8M8 11h4",
 	ups: "M3 6.5h12v7H3zM15 8.5h2v3h-2M9.5 7.5L7.5 10.5h3l-2 2.5",
 	audit: "M5.5 3h6.5l3 3v11h-9.5zM8 9.5h5M8 12.5h5M8 15h3",
+	activity: "M2.5 10h3l2-5 3.5 10 2-5h4.5",
+	network: "M10 3v4M10 13v4M4.5 17v-2.5h11V17M10 7a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM3 17h3M14 17h3",
 } as const;
 
 function icon(path: string): SafeHtml {
@@ -159,6 +163,7 @@ const SECTIONS: [Exclude<Section, "settings" | "accounts">, string, string][] = 
 	["alerts", "/alerts", "Alerts"],
 	["updates", "/updates", "Updates"],
 	["backups", "/backups", "Backups"],
+	["network", "/network", "Network"],
 	["ups", "/ups", "UPS"],
 	["audit", "/audit", "Audit log"],
 ];
@@ -185,6 +190,7 @@ function header(options: ShellOptions): SafeHtml {
 			)}
 		</nav>
 		<div class="top-end">
+			${activityMenu()}
 			<a class="bell${firing > 0 ? " firing" : ""}" href="/alerts" data-live="alert-bell" title="Alerts"
 				>${icon(ICONS.alerts)}<span class="visually-hidden">Alerts</span>${count("bell-count")}</a
 			>
@@ -214,6 +220,19 @@ function header(options: ShellOptions): SafeHtml {
 	</header>`;
 }
 
+/** The header button for running jobs, with their list behind it. Browsers refresh the list as jobs report. */
+function activityMenu(): SafeHtml {
+	const list = activities.list(seesHost, seesAllHosts());
+	const running = list.filter((entry) => entry.status === "running").length;
+	return html`<details class="activity-menu" data-menu data-activity-menu>
+		<summary class="${running > 0 ? "busy" : ""}" title="Activity" data-activity-button>
+			${icon(ICONS.activity)}<span class="activity-count" data-activity-count ${running > 0 ? "" : "hidden"}>${running}</span
+			><span class="visually-hidden">Activity</span>
+		</summary>
+		<div class="menu activity-panel" data-activity-panel>${activityPanel(list)}</div>
+	</details>`;
+}
+
 function crumbs(list: Crumb[]): SafeHtml {
 	if (list.length === 0) return html``;
 	return html`<ol class="crumbs">
@@ -237,7 +256,7 @@ export function shell(options: ShellOptions, content: SafeHtml): string {
 			<head>
 				${head(options.title, options.editor, options.nonce, options.console, options.auth)}
 			</head>
-			<body data-watch="${[...new Set([...(options.watch ?? []), "alerts"])].join(" ")}" data-socket-csrf="${options.auth.session.csrf}">
+			<body data-watch="${[...new Set([...(options.watch ?? []), "alerts", "activity"])].join(" ")}" data-socket-csrf="${options.auth.session.csrf}">
 				${header(options)}
 				<div class="frame">
 					<aside id="sidebar" class="sidebar">

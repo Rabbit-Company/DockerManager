@@ -1,9 +1,12 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
-import type { BackupItem, BackupMode, BackupResult, BackupResultItem, DestinationConfig, DumpEngine, MountSummary } from "../../shared/protocol.ts";
+import { safeAbsolute } from "../../shared/paths.ts";
+import type { BackupItem, BackupMode, BackupResult, BackupResultItem, DestinationConfig, DumpEngine, MountSummary, PathState } from "../../shared/protocol.ts";
 import { bytes } from "../../shared/units.ts";
+import type { JobProgress } from "../../shared/progress.ts";
+import { counter, measure } from "../measure.ts";
 import { decryptStream, encryptStream } from "./crypto.ts";
 import { openStore, type Store } from "./stores.ts";
 import { composeReferences, hostProvidedPath } from "./inventory.ts";
@@ -11,6 +14,23 @@ import { isSqlite, sqliteFiles, sqliteSnapshot } from "./sqlite.ts";
 import { RuntimeError } from "../docker.ts";
 
 export const MANIFEST = "manifest.json.dmbak";
+
+/**
+ * What is at each path a transfer would restore to. Only a missing path or an empty folder is free: a restore never
+ * replaces data on the new host. An empty folder that is a mount point is refused too, because a restore swaps the
+ * folder itself and cannot do that to a mounted disk.
+ */
+export async function checkRestorePaths(paths: string[]): Promise<{ path: string; state: PathState }[]> {
+	return Promise.all(paths.map(async (path) => ({ path, state: await restorePathState(path) })));
+}
+
+async function restorePathState(path: string): Promise<PathState> {
+	if (!safeAbsolute(path) || hostProvidedPath(path)) return "unsafe";
+	const info = await lstat(path).catch(() => null);
+	if (!info) return "missing";
+	if (!info.isDirectory() || (await readdir(path)).length > 0) return "used";
+	return (await stat(dirname(path))).dev !== info.dev ? "mount" : "empty";
+}
 
 const gzip = () => new CompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>;
 const gunzip = () => new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>;
@@ -72,7 +92,8 @@ export async function listItems(runtime: BackupRuntime, project: string, directo
 			kind,
 			label,
 			path,
-			...(relativePath && !relativePath.startsWith("..") && !isAbsolute(relativePath) ? { relativePath } : {}),
+			// Empty for the stack folder itself, such as a build context of ".", so a restore to another folder finds it too.
+			...(relativePath === "" || (!relativePath.startsWith("..") && !isAbsolute(relativePath)) ? { relativePath } : {}),
 		});
 	};
 	for (const c of containers) {
@@ -127,12 +148,18 @@ export async function listItems(runtime: BackupRuntime, project: string, directo
 }
 
 /** Pipes a stream through gzip and encryption into the store, counting bytes and hashing what is stored. */
-async function store(store: Store, key: string, source: ReadableStream<Uint8Array>, encryptionKey: string): Promise<{ bytes: number; sha256: string }> {
+async function store(
+	store: Store,
+	key: string,
+	source: ReadableStream<Uint8Array>,
+	encryptionKey: string,
+	onBytes?: (count: number) => void,
+): Promise<{ bytes: number; sha256: string }> {
 	const writer = await store.writer(key);
 	const hash = new Bun.CryptoHasher("sha256");
 	let size = 0;
 	try {
-		const reader = source.pipeThrough(gzip()).pipeThrough(encryptStream(encryptionKey)).getReader();
+		const reader = (onBytes ? source.pipeThrough(counter(onBytes)) : source).pipeThrough(gzip()).pipeThrough(encryptStream(encryptionKey)).getReader();
 		for (;;) {
 			const { done, value } = await reader.read();
 			if (done) break;
@@ -176,6 +203,7 @@ export async function runBackup(
 	input: RunInput,
 	say: (text: string) => void,
 	open: (config: DestinationConfig) => Promise<Store> = openStore,
+	progress: (progress: JobProgress) => void = () => {},
 ): Promise<BackupResult> {
 	if (input.destination.kind === "local") {
 		const destinationPath = resolve(input.destination.path);
@@ -232,6 +260,22 @@ export async function runBackup(
 			results.push({ id: item.id, kind: item.kind, label: item.label, file, ...saved, warning: item.warning, requirements: item.requirements });
 			say(`  ${bytes(saved.bytes)}\n`);
 		}
+		// The size is measured beside the backup, so the share done can be shown once it is known without waiting for it.
+		let estimate: number | null = null;
+		const paths = await Promise.all(
+			folders.map(async (item) =>
+				item.kind === "volume"
+					? await runtime.volumeMountpoint(item.id.slice("volume:".length)).catch(() => null)
+					: item.kind === "files"
+						? null
+						: (item.path ?? null),
+			),
+		);
+		void measure(paths.filter((path): path is string => path !== null && existsSync(path))).then((size) => (estimate = size));
+		let read = 0;
+		let part = 0;
+		let label = "";
+		const report = () => progress({ done: read, total: estimate, unit: "bytes", label, part: [part, folders.length] });
 		if (input.mode === "stop" && folders.length > 0) {
 			for (const c of await runtime.projectMounts(input.project)) {
 				if (c.state !== "running") continue;
@@ -247,6 +291,9 @@ export async function runBackup(
 			const info = await lstat(path);
 			if (item.kind === "file" ? !info.isFile() : !info.isDirectory()) throw new Error(`${item.label} changed type before it could be saved.`);
 			say(`Saving ${item.label}\n`);
+			part++;
+			label = item.label;
+			report();
 			if (item.kind === "files" && input.file && !/^[A-Za-z0-9._-]{1,128}\.ya?ml$/.test(input.file)) throw new Error("The stack file name is invalid.");
 			const names =
 				item.kind === "files"
@@ -257,7 +304,10 @@ export async function runBackup(
 			if (names && names.length === 0) throw new Error("The stack files are missing on the host.");
 			const { proc, stderr } = await tarItem(item.kind === "file" ? dirname(path) : path, names);
 			const file = fileName(item);
-			const saved = await store(target, `${input.set}/${file}`, proc.stdout, input.key);
+			const saved = await store(target, `${input.set}/${file}`, proc.stdout, input.key, (count) => {
+				read += count;
+				report();
+			});
 			const code = await proc.exited;
 			const errors = (await stderr).trim();
 			if (code > 1 || (code === 1 && input.mode !== "live")) throw new Error(`tar failed with exit code ${code}: ${errors.slice(0, 500)}`);
@@ -312,12 +362,20 @@ export async function verifyBackup(
 	input: { destination: DestinationConfig; key: string; set: string },
 	say: (text: string) => void,
 	open = openStore,
+	progress: (progress: JobProgress) => void = () => {},
 ): Promise<void> {
 	const target = await open(input.destination);
 	try {
 		const manifest = await readManifest(target, input.set, input.key);
-		for (const item of manifest.items) {
-			await verifyItem(target, input.set, input.key, item);
+		const total = manifest.items.reduce((sum, item) => sum + item.bytes, 0);
+		let done = 0;
+		for (const [index, item] of manifest.items.entries()) {
+			const part: [number, number] = [index + 1, manifest.items.length];
+			progress({ done, total, unit: "bytes", label: `Checking ${item.label}`, part });
+			await verifyItem(target, input.set, input.key, item, (count) => {
+				done += count;
+				progress({ done, total, unit: "bytes", label: `Checking ${item.label}`, part });
+			});
 			say(`${item.label}: ok\n`);
 		}
 		say("Every file decrypts and matches.\n");
@@ -326,7 +384,7 @@ export async function verifyBackup(
 	}
 }
 
-async function verifyItem(target: Store, set: string, key: string, item: BackupResultItem): Promise<void> {
+async function verifyItem(target: Store, set: string, key: string, item: BackupResultItem, onBytes?: (count: number) => void): Promise<void> {
 	const hash = new Bun.CryptoHasher("sha256");
 	let size = 0;
 	const source = target.read(`${set}/${item.file}`);
@@ -335,6 +393,7 @@ async function verifyItem(target: Store, set: string, key: string, item: BackupR
 			transform(chunk, controller) {
 				hash.update(chunk);
 				size += chunk.length;
+				onBytes?.(chunk.length);
 				controller.enqueue(chunk);
 			},
 		}),
@@ -345,7 +404,7 @@ async function verifyItem(target: Store, set: string, key: string, item: BackupR
 }
 
 /** Unpacks an archive into a private staging folder. */
-async function extractFiles(stream: ReadableStream<Uint8Array>, dir: string): Promise<void> {
+export async function extractFiles(stream: ReadableStream<Uint8Array>, dir: string): Promise<void> {
 	await mkdir(dir, { recursive: true });
 	const proc = Bun.spawn(["tar", "--numeric-owner", "-C", dir, "-xpf", "-"], { stdin: "pipe", stdout: "ignore", stderr: "pipe" });
 	const stderr = new Response(proc.stderr).text();
@@ -396,6 +455,7 @@ export async function restoreBackup(
 	},
 	say: (text: string) => void,
 	open = openStore,
+	progress: (progress: JobProgress) => void = () => {},
 ): Promise<void> {
 	const target = await open(input.destination);
 	const stopped: string[] = [];
@@ -411,7 +471,12 @@ export async function restoreBackup(
 			const mapped = input.mappings?.[item.id];
 			if (mapped !== undefined && item.kind !== "bind" && item.kind !== "file") throw new Error(`${item.label} cannot be mapped to another path.`);
 			const path =
-				mapped ?? (item.kind === "files" ? input.directory : item.relativePath && input.directory ? resolve(input.directory, item.relativePath) : item.path);
+				mapped ??
+				(item.kind === "files"
+					? input.directory
+					: item.relativePath !== undefined && input.directory
+						? resolve(input.directory, item.relativePath)
+						: item.path);
 			if (!path || !isAbsolute(path) || normalize(path) !== path || path === "/" || path.includes("\0"))
 				throw new Error(`${item.label} needs a safe absolute restore path.`);
 			if ([...paths.values()].includes(path)) throw new Error(`Two backup items would restore to ${path}.`);
@@ -422,7 +487,18 @@ export async function restoreBackup(
 			paths.set(item.id, path);
 		}
 		say(`Checking ${chosen.length} archive(s) before stopping containers\n`);
-		for (const item of chosen) await verifyItem(target, input.set, input.key, item);
+		const total = chosen.reduce((sum, item) => sum + item.bytes, 0);
+		let done = 0;
+		for (const [index, item] of chosen.entries()) {
+			const part: [number, number] = [index + 1, chosen.length];
+			progress({ done, total, unit: "bytes", label: `Checking ${item.label}`, part });
+			await verifyItem(target, input.set, input.key, item, (count) => {
+				done += count;
+				progress({ done, total, unit: "bytes", label: `Checking ${item.label}`, part });
+			});
+		}
+		const folderTotal = folders.reduce((sum, item) => sum + item.bytes, 0);
+		let unpacked = 0;
 		const stages: string[] = [];
 		const replacements: RestoreReplacement[] = [];
 		try {
@@ -433,7 +509,22 @@ export async function restoreBackup(
 				const staging = await mkdtemp(`${path}.dm-restore-`);
 				stages.push(staging);
 				say(`Preparing ${item.label} for ${path}\n`);
-				await extractFiles(target.read(`${input.set}/${item.file}`).pipeThrough(decryptStream(input.key)).pipeThrough(gunzip()), staging);
+				const part: [number, number] = [folders.indexOf(item) + 1, folders.length];
+				const label = `Unpacking ${item.label}`;
+				progress({ done: unpacked, total: folderTotal, unit: "bytes", label, part });
+				await extractFiles(
+					target
+						.read(`${input.set}/${item.file}`)
+						.pipeThrough(
+							counter((count) => {
+								unpacked += count;
+								progress({ done: unpacked, total: folderTotal, unit: "bytes", label, part });
+							}),
+						)
+						.pipeThrough(decryptStream(input.key))
+						.pipeThrough(gunzip()),
+					staging,
+				);
 				const add = (destination: string, prepared: string) => {
 					replacements.push({ path: destination, prepared, old: `${destination}.dm-old-${crypto.randomUUID()}`, movedOld: false, installed: false });
 				};

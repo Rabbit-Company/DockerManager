@@ -2,7 +2,7 @@ import type { Web } from "@rabbit-company/web";
 import { generateKey } from "../../../agent/backup/crypto.ts";
 import type { BackupItem, BackupMode } from "../../../shared/protocol.ts";
 import { checkCsrf, clientIp, field, formData, NO_STORE, page, redirect, type Auth } from "../../auth.ts";
-import type { Backups } from "../../backups.ts";
+import { outsideItems, planLocalPaths, type Backups } from "../../backups.ts";
 import { audit } from "../../db/audit.ts";
 import {
 	createDestination,
@@ -27,7 +27,7 @@ import {
 } from "../../db/backups.ts";
 import { getHost, listHosts, type Host } from "../../db/hosts.ts";
 import { getStack, getVersion, type Stack } from "../../db/stacks.ts";
-import { alwaysRestartServices, localFileReferences } from "../../../shared/compose.ts";
+import { alwaysRestartServices } from "../../../shared/compose.ts";
 import type { Hub } from "../../hub.ts";
 import { describeDestination, formValues, parseDestination } from "../../lib/destinations.ts";
 import { ApiError, notFound } from "../../lib/errors.ts";
@@ -45,6 +45,7 @@ import {
 	taskPage,
 	transferPage,
 	transferRunPage,
+	type TransferPaths,
 	type PlanRow,
 } from "../../ssr/pages/backups.ts";
 import type { AppContext, AppState } from "../../types.ts";
@@ -96,17 +97,49 @@ export function backupRoutes(app: Web<AppState>, hub: Hub, backups: Backups): vo
 		return redirect(back);
 	};
 
+	/** What a transfer page offers for the folders and files a stack reads from the host, or why it cannot be transferred. */
+	const transferPaths = (items: BackupItem[], directory: string | null, compose: string, env: string): { paths?: TransferPaths; blocked: string[] } => {
+		if (!directory) return { blocked: ["The stack has no folder on its host."] };
+		try {
+			planLocalPaths(items, directory, compose, env, {});
+		} catch (err) {
+			if (err instanceof ApiError) return { blocked: [err.message] };
+			throw err;
+		}
+		const inside = items.filter((item) => (item.kind === "bind" || item.kind === "file") && item.relativePath !== undefined).map((item) => item.label);
+		const outside = outsideItems(items).map((item) => ({ id: item.id, label: item.label, path: item.path!, kind: item.kind as "bind" | "file" }));
+		return { paths: { inside, outside }, blocked: [] };
+	};
+
+	/** The paths typed on a transfer page, by backup item. */
+	const typedPaths = (form: FormData): Record<string, string> => {
+		const paths: Record<string, string> = {};
+		for (const [name, value] of form.entries()) {
+			if (!name.startsWith("path:") || typeof value !== "string") continue;
+			if (Object.keys(paths).length >= 500 || value.length > 4096) throw new ApiError(400, "bad_path", "Too many or too long paths.");
+			paths[name.slice("path:".length)] = value;
+		}
+		return paths;
+	};
+
 	app.get("/hosts/:id/stacks/:sid/transfer", async (ctx) => {
 		const auth = await requireAuth(ctx);
 		if (auth instanceof Response) return auth;
 		const { host, stack } = await loadStack(ctx);
 		let blocked: string[] = [];
+		let paths: TransferPaths | undefined;
 		let alwaysRestart: string[] = [];
+		const version = stack.deployedVersion === null ? null : await getVersion(stack.id, stack.deployedVersion);
 		if (stack.deployedVersion === null) blocked = ["Deploy the stack before transferring it."];
+		else if (!version) blocked = ["The deployed stack version is missing."];
+		else if (!hub.isOnline(host.id)) blocked = [`${host.name} is offline.`];
 		else {
-			const version = await getVersion(stack.id, stack.deployedVersion);
-			blocked = version ? localFileReferences(version.compose) : ["The deployed stack version is missing."];
-			alwaysRestart = version ? alwaysRestartServices(version.compose) : [];
+			alwaysRestart = alwaysRestartServices(version.compose);
+			try {
+				({ paths, blocked } = transferPaths(await backups.items(stack), stack.directory, version.compose, version.env));
+			} catch (err) {
+				blocked = [(err as Error).message];
+			}
 		}
 		const hosts = visible(await listHosts(), (h) => h.id).filter((candidate) => candidate.id !== host.id && candidate.enrolled && hub.isOnline(candidate.id));
 		return render(
@@ -118,6 +151,7 @@ export function backupRoutes(app: Web<AppState>, hub: Hub, backups: Backups): vo
 				destinations: await listDestinations(),
 				moves: await listMoves(stack.id),
 				blocked,
+				paths,
 				alwaysRestart,
 				csrf: auth.session.csrf,
 			}),
@@ -132,13 +166,13 @@ export function backupRoutes(app: Web<AppState>, hub: Hub, backups: Backups): vo
 		const { stack } = await loadStack(ctx);
 		const base = `/hosts/${stack.hostId}/stacks/${stack.id}`;
 		const targetHostId = Number(field(form, "host"));
-		const destinationId = Number(field(form, "destination"));
-		if (!Number.isSafeInteger(targetHostId) || targetHostId <= 0 || !Number.isSafeInteger(destinationId) || destinationId <= 0)
-			throw new ApiError(400, "bad_transfer", "Choose a target host and backup destination.");
+		const destinationId = field(form, "method") === "backup" ? Number(field(form, "destination")) : null;
+		if (!Number.isSafeInteger(targetHostId) || targetHostId <= 0 || (destinationId !== null && (!Number.isSafeInteger(destinationId) || destinationId <= 0)))
+			throw new ApiError(400, "bad_transfer", "Choose a target host, and a backup destination for a transfer through one.");
 		requireHost(targetHostId);
 		try {
 			const keepSource = field(form, "after") === "keep";
-			const id = await backups.move(stack, targetHostId, destinationId, { id: auth.user.id, ip: clientIp(ctx) }, keepSource);
+			const id = await backups.move(stack, targetHostId, destinationId, { id: auth.user.id, ip: clientIp(ctx) }, keepSource, typedPaths(form));
 			return redirect(`${base}/transfers/${id}`);
 		} catch (err) {
 			return failed(auth, err, `${base}/transfer`);
@@ -446,10 +480,14 @@ export function backupRoutes(app: Web<AppState>, hub: Hub, backups: Backups): vo
 		if (backup.status !== "ok" || backup.deletedAt || backup.mode !== "stop" || backup.stackVersion === null)
 			throw notFound("This backup cannot be transferred.");
 		const hosts = visible(await listHosts(), (h) => h.id).filter((candidate) => candidate.id !== host.id && candidate.enrolled && hub.isOnline(candidate.id));
+		const version = await getVersion(stack.id, backup.stackVersion);
+		const { paths, blocked } = version
+			? transferPaths(backup.items, stack.directory, version.compose, version.env)
+			: { paths: undefined, blocked: ["The stack version saved with this backup is missing."] };
 		return render(
 			auth,
 			{ title: `Transfer ${stack.name}`, crumbs: stackCrumbs(host, stack), hostId: host.id },
-			transferPage({ stack, backup, hosts, csrf: auth.session.csrf }),
+			transferPage({ stack, backup, hosts, paths, blocked, csrf: auth.session.csrf }),
 		);
 	});
 
@@ -464,7 +502,7 @@ export function backupRoutes(app: Web<AppState>, hub: Hub, backups: Backups): vo
 		if (!Number.isSafeInteger(targetHostId) || targetHostId <= 0) throw new ApiError(400, "bad_host", "Choose a target host.");
 		requireHost(targetHostId);
 		try {
-			const id = await backups.transfer(backup, targetHostId, { id: auth.user.id, ip: clientIp(ctx) });
+			const id = await backups.transfer(backup, targetHostId, { id: auth.user.id, ip: clientIp(ctx) }, undefined, typedPaths(form));
 			return redirect(`${base}/transfers/${id}`);
 		} catch (err) {
 			return failed(auth, err, `${base}/transfer`);

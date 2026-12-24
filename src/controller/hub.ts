@@ -1,3 +1,4 @@
+import type { JobProgress } from "../shared/progress.ts";
 import {
 	PROTOCOL_VERSION,
 	parseAgentMessage,
@@ -44,6 +45,8 @@ interface AgentLink {
 /** Where the output of a stream goes: a browser showing logs, or the controller recording a deploy. */
 export interface StreamSink {
 	data(text: string): void;
+	/** How far the job on the agent is, from agents that report it. */
+	progress?(progress: JobProgress): void;
 	end(error: string | null, result?: unknown): void;
 	/** The browser that may close the stream, if any. */
 	owner?: Socket;
@@ -331,6 +334,11 @@ export class Hub {
 				if (entry && entry.hostId === hostId) entry.sink.data(message.data);
 				return;
 			}
+			case "stream.progress": {
+				const entry = this.streams.get(message.stream);
+				if (entry && entry.hostId === hostId) entry.sink.progress?.(message.progress);
+				return;
+			}
 			case "stream.end": {
 				const entry = this.streams.get(message.stream);
 				if (!entry || entry.hostId !== hostId) return;
@@ -386,6 +394,7 @@ export class Hub {
 			| "backup.run"
 			| "backup.restore"
 			| "backup.verify"
+			| "sync.send"
 			| "sharebackup.run"
 			| "sharebackup.restore"
 			| "sharebackup.verify"

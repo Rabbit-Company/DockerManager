@@ -83,7 +83,12 @@ export class Deployments {
 		const deployId = await createDeploy(stack.id, version?.number ?? null, action, user.id);
 		const key = `deploy:${deployId}`;
 		this.lock(stack.id, key);
-		const job = this.jobs.begin(key);
+		const verb = { deploy: "Deploy", upgrade: "Update", start: "Start", stop: "Stop", restart: "Restart", down: "Take down", pull: "Pull", run: "Run" }[action];
+		const job = this.jobs.begin(key, {
+			title: action === "run" ? `Run of ${options.service} in ${stack.name}` : `${verb} of ${stack.name}`,
+			href: `/hosts/${stack.hostId}/stacks/${stack.id}/deploys/${deployId}`,
+			hostIds: [stack.hostId],
+		});
 		let ended = false;
 
 		const end = async (error: string | null) => {

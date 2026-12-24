@@ -6,7 +6,7 @@ import { isMap, isScalar, parseDocument } from "yaml";
 
 import type { ContainerStatus } from "./docker.ts";
 
-export type StackAction = "deploy" | "upgrade" | "prepare" | "start" | "stop" | "restart" | "down" | "pull" | "run";
+export type StackAction = "deploy" | "upgrade" | "prepare" | "stage" | "create" | "start" | "stop" | "restart" | "down" | "pull" | "run";
 
 export interface StackFiles {
 	name: string;
@@ -132,6 +132,9 @@ export const ACTION_ARGS: Record<StackAction, string[][]> = {
 		["config", "--quiet"],
 		["create", "--no-build"],
 	],
+	/** A transfer writes the files first, restores the folders they read, then creates the containers. */
+	stage: [],
+	create: [["config", "--quiet"], ["create"]],
 	start: [["start"]],
 	stop: [["stop"]],
 	restart: [["restart"]],
@@ -346,9 +349,11 @@ export class StackService {
 		if (!ACTION_ARGS[params.action]) throw new Error("Unknown stack action.");
 		if (params.action === "run" && !SERVICE.test(params.service ?? "")) throw new Error("Name the service to run.");
 		for (const service of params.skipServices ?? []) if (!SERVICE.test(service)) throw new Error("Bad service name.");
-		if (params.action === "prepare" && (existsSync(dir) || (await this.projectLabels(params.name))))
+		const fresh = params.action === "prepare" || params.action === "stage";
+		if (fresh && (existsSync(dir) || (await this.projectLabels(params.name))))
 			throw new Error("A stack with this name already has files or containers on this host.");
-		if (params.action !== "deploy" && params.action !== "upgrade" && params.action !== "prepare" && !existsSync(join(dir, file)))
+		if (params.action === "create" && (await this.projectLabels(params.name))) throw new Error("This stack already has containers on this host.");
+		if (params.action !== "deploy" && params.action !== "upgrade" && !fresh && !existsSync(join(dir, file)))
 			throw new Error("This stack has no files on the host yet. Deploy it first.");
 		if (this.busy.has(params.name)) throw new Error("This stack is already being changed. Wait for that to finish.");
 		return { tool, dir, file };
@@ -358,7 +363,8 @@ export class StackService {
 		const { tool, dir, file } = prepared;
 		this.busy.add(params.name);
 		try {
-			if (params.action === "deploy" || params.action === "upgrade" || params.action === "prepare") {
+			// A transfer restores folders between stage and create, which can bring back the source's own stack files, so create writes them again.
+			if (["deploy", "upgrade", "prepare", "stage", "create"].includes(params.action)) {
 				await writeStackFiles(dir, file, params.compose, params.env);
 				onOutput(`Wrote ${join(dir, file)}${params.env.length > 0 ? " and .env" : ""}\n`);
 			}
