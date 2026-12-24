@@ -416,7 +416,8 @@ export class Alerting {
 			const hostName = new Map(hosts.map((h) => [h.id, h.name]));
 			for (const a of opened) await this.notify(a, "firing", settings, hostName.get(a.hostId ?? -1) ?? null);
 			for (const a of resolved) await this.notify(a, "resolved", settings, hostName.get(a.hostId ?? -1) ?? null);
-			setFiring(firing.length + opened.length - resolved.length);
+			const gone = new Set(resolved.map((a) => a.id));
+			setFiring([...firing.filter((a) => !gone.has(a.id)), ...opened].map((a) => a.hostId));
 			if (opened.length + resolved.length > 0) this.hub.publish("alerts", JSON.stringify({ type: "changed", topic: "alerts" }));
 			return { opened, resolved };
 		} finally {

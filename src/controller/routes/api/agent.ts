@@ -7,9 +7,9 @@ import { clientIp, NO_STORE, sessionFromRequest } from "../../auth.ts";
 import { config } from "../../config.ts";
 import { audit } from "../../db/audit.ts";
 import { enrollHost, getHost, verifyAgent } from "../../db/hosts.ts";
-import { findSessionByCsrf } from "../../db/users.ts";
 import type { Hub, Socket } from "../../hub.ts";
 import { logger } from "../../lib/logger.ts";
+import { can, canSeeHost, mayWatch, sessionAccess, type Access } from "../../permissions.ts";
 import type { AppContext, AppState } from "../../types.ts";
 
 export interface SocketData extends Record<string, unknown> {
@@ -19,7 +19,15 @@ export interface SocketData extends Record<string, unknown> {
 }
 
 interface BunSocket extends Socket {
-	data: SocketData & { kind?: "agent" | "browser"; hostId?: number; topics?: Set<string>; sessionCsrf?: string; sessionTimer?: ReturnType<typeof setInterval> };
+	data: SocketData & {
+		kind?: "agent" | "browser";
+		hostId?: number;
+		topics?: Set<string>;
+		sessionCsrf?: string;
+		sessionTimer?: ReturnType<typeof setInterval>;
+		access?: Access;
+		watchSeq?: number;
+	};
 	subscribe(topic: string): void;
 	unsubscribe(topic: string): void;
 }
@@ -33,6 +41,18 @@ export function closeBrowserSession(csrf: string): void {
 	const sockets = browserSessions.get(csrf);
 	browserSessions.delete(csrf);
 	for (const socket of sockets ?? []) socket.close(4003, "session ended");
+}
+
+/**
+ * Drops the live connections of sessions whose account changed. The pages connect again on their own and follow only
+ * what the new access allows; open logs and consoles end.
+ */
+export function reconnectBrowserSessions(csrfs: string[]): void {
+	for (const csrf of csrfs) {
+		const sockets = browserSessions.get(csrf);
+		browserSessions.delete(csrf);
+		for (const socket of sockets ?? []) socket.close(4001, "access changed");
+	}
 }
 
 function json(body: unknown, status = 200): Response {
@@ -240,13 +260,20 @@ export function agentRoutes(app: Web<AppState>, hub: Hub): void {
 				let sockets = browserSessions.get(msg.csrf);
 				if (!sockets) browserSessions.set(msg.csrf, (sockets = new Set()));
 				sockets.add(socket);
-				const session = await findSessionByCsrf(msg.csrf);
+				const access = await sessionAccess(msg.csrf);
 				if (!browserSessions.get(msg.csrf)?.has(socket)) return;
-				if (!session || session.mfaPending) return socket.close(4003, "session ended");
+				if (!access) return socket.close(4003, "session ended");
+				socket.data.access = access;
 				socket.data.sessionTimer = setInterval(() => {
-					void findSessionByCsrf(msg.csrf).then(
+					void sessionAccess(msg.csrf).then(
 						(active) => {
-							if (!active || active.mfaPending) socket.close(4003, "session ended");
+							if (!active) socket.close(4003, "session ended");
+							else if (
+								active.role !== access.role ||
+								active.allHosts !== access.allHosts ||
+								[...active.hosts].sort().join() !== [...access.hosts].sort().join()
+							)
+								socket.close(4001, "access changed");
 						},
 						() => socket.close(1011, "session check failed"),
 					);
@@ -254,28 +281,24 @@ export function agentRoutes(app: Web<AppState>, hub: Hub): void {
 				socket.send(JSON.stringify({ type: "auth.ok" }));
 				return;
 			}
-			if (!socket.data.sessionCsrf) return;
+			const access = socket.data.access;
+			if (!socket.data.sessionCsrf || !access) return;
 			if (msg.type === "watch") {
-				const wanted = new Set(
-					msg.topics.filter(
-						(t) =>
-							t === "hosts" ||
-							t === "metrics" ||
-							t === "alerts" ||
-							/^(host|metrics|deploy|backup|task|move|transfer|system|disks|sharebackup|sharetask):\d{1,15}$/.test(t),
-					),
-				);
+				const seq = (socket.data.watchSeq = (socket.data.watchSeq ?? 0) + 1);
+				const allowed = await Promise.all(msg.topics.map(async (t) => ((await mayWatch(access, t)) ? t : null)));
+				if (socket.data.watchSeq !== seq) return;
+				const wanted = new Set(allowed.filter((t): t is string => t !== null));
 				for (const topic of socket.data.topics!) if (!wanted.has(topic)) socket.unsubscribe(topic);
 				for (const topic of wanted) socket.subscribe(topic);
 				socket.data.topics = wanted;
 			} else if (msg.type === "logs.open") {
-				if (!isContainerRef(msg.container)) return;
+				if (!isContainerRef(msg.container) || !canSeeHost(access, msg.host)) return;
 				hub.openLogs(msg.host, msg.container, Math.max(0, Math.min(5000, Math.floor(msg.tail))), socket).then(
 					(stream) => socket.send(JSON.stringify({ type: "logs.opened", stream })),
 					(err: Error) => socket.send(JSON.stringify({ type: "logs.end", stream: null, error: err.message })),
 				);
 			} else if (msg.type === "logs.window") {
-				if (!isContainerRef(msg.container)) return;
+				if (!isContainerRef(msg.container) || !canSeeHost(access, msg.host)) return;
 				hub.openLogWindow(msg.host, msg.container, { since: msg.since, until: msg.until, limit: msg.limit }, socket).then(
 					(stream) => socket.send(JSON.stringify({ type: "logs.opened", stream })),
 					(err: Error) =>
@@ -291,10 +314,14 @@ export function agentRoutes(app: Web<AppState>, hub: Hub): void {
 				hub.closeLogs(msg.stream, socket);
 			} else if (msg.type === "console.open") {
 				if (!isContainerRef(msg.container)) return;
-				const session = await findSessionByCsrf(socket.data.sessionCsrf);
-				if (!session || session.mfaPending) return socket.close(4003, "session ended");
+				const current = await sessionAccess(socket.data.sessionCsrf);
+				if (!current) return socket.close(4003, "session ended");
+				if (!can(current, "operate") || !canSeeHost(current, msg.host)) {
+					socket.send(JSON.stringify({ type: "console.end", stream: null, error: "Your account cannot open a shell here." }));
+					return;
+				}
 				const name = hub.snapshot(msg.host)?.containers.find((c) => c.id === msg.container || c.name === msg.container)?.name ?? msg.container.slice(0, 12);
-				const entry = { userId: session.userId, hostId: msg.host, target: name, ip: socket.data.clientIp ?? null };
+				const entry = { userId: current.userId, hostId: msg.host, target: name, ip: socket.data.clientIp ?? null };
 				const started = Date.now();
 				hub
 					.openConsole(msg.host, msg.container, { cols: msg.cols, rows: msg.rows }, socket, (error) => {

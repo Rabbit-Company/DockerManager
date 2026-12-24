@@ -716,7 +716,7 @@ export function parseBrowserMessage(raw: string | Buffer): BrowserMessage | null
 	if (message.type === "auth") {
 		if (typeof message.csrf !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(message.csrf)) return null;
 	} else if (message.type === "watch") {
-		if (!Array.isArray(message.topics) || message.topics.length > 50 || !message.topics.every((t) => typeof t === "string" && t.length <= 100)) return null;
+		if (!Array.isArray(message.topics) || message.topics.length > 500 || !message.topics.every((t) => typeof t === "string" && t.length <= 100)) return null;
 	} else if (message.type === "logs.open") {
 		if (typeof message.host !== "number" || typeof message.container !== "string" || typeof message.tail !== "number") return null;
 	} else if (message.type === "logs.window") {

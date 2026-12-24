@@ -47,6 +47,7 @@ import { updateAgent } from "../../agent-update.ts";
 import { ApiError } from "../../lib/errors.ts";
 import { randomToken } from "../../lib/crypto.ts";
 import { STYLE_NONCE_HEADER } from "../../security.ts";
+import { seesAllHosts, visible } from "../../permissions.ts";
 
 interface JoinFlash extends Flash {
 	joinToken?: string;
@@ -128,12 +129,15 @@ export function hostRoutes(
 	app.get("/", async (ctx) => {
 		const auth = await requireAuth(ctx);
 		if (auth instanceof Response) return auth;
-		const hosts = await listHosts();
+		const allHosts = seesAllHosts();
+		const hosts = visible(await listHosts(), (h) => h.id);
 		const views = hosts.map((h) => hostView(hub, h));
-		const available = [...(await updateCounts(await listAllStacks())).values()].reduce<number>((a, b) => a + (b ?? 0), 0);
-		const actions = html`<a class="button primary" href="/hosts/new">Add host</a>`;
-		const ups = (await listUpsDevices()).map((d) => ({ id: d.id, name: d.name, status: upsWatcher?.get(d.id) ?? null }));
-		return render(hub, auth, { title: "Datacenter", watch: ["hosts", "metrics"], actions }, html`${upsStrip(ups)}${overviewPage(views, available)}`);
+		const stacks = visible(await listAllStacks(), (s) => s.hostId);
+		const available = [...(await updateCounts(stacks)).values()].reduce<number>((a, b) => a + (b ?? 0), 0);
+		const actions = auth.user.role === "admin" ? html`<a class="button primary" href="/hosts/new">Add host</a>` : undefined;
+		const ups = allHosts ? (await listUpsDevices()).map((d) => ({ id: d.id, name: d.name, status: upsWatcher?.get(d.id) ?? null })) : [];
+		const watch = allHosts ? ["hosts", "metrics"] : ["hosts", ...hosts.map((h) => `metrics:${h.id}`)];
+		return render(hub, auth, { title: "Datacenter", watch, actions }, html`${upsStrip(ups)}${overviewPage(views, available)}`);
 	});
 
 	app.get("/hosts/new", async (ctx) => {

@@ -177,7 +177,10 @@ export function firewallTab(input: {
 						<select name="ssh_rate">
 							${rates.map((r) => html`<option value="${r}" ${r === rate ? "selected" : ""}>${r === 0 ? "No limit" : `At most ${r} a minute`}</option>`)}
 						</select>
-						<small>Slows down password guessing. Ansible and scripts that open many connections may need more.</small></label
+						<small
+							>Stops scanners and scripts that open connections fast. It counts connections, not passwords: each connection still gets sshd's own tries. Ansible
+							may need more.</small
+						></label
 					>
 					<label
 						>SSH port

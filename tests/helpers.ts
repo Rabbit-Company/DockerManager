@@ -1,7 +1,7 @@
 import { generateTOTP, generateTOTPSecret } from "@rabbit-company/totp";
 import { createApp, createHub } from "../src/controller/index.ts";
 import { hashPassword } from "../src/controller/lib/crypto.ts";
-import { createUser, findSession } from "../src/controller/db/users.ts";
+import { createUser, findSession, setAccess, type Role } from "../src/controller/db/users.ts";
 import { markSetupDone } from "../src/controller/routes/web/common.ts";
 
 export const ORIGIN = "http://controller.test";
@@ -37,6 +37,7 @@ export async function get(app: ReturnType<typeof createApp>, path: string, cooki
 }
 
 export interface SignedIn {
+	id: number;
 	cookie: string;
 	csrf: string;
 	username: string;
@@ -46,12 +47,14 @@ export interface SignedIn {
 	code: string;
 }
 
-/** Creates an account and signs it in through the real forms. */
-export async function signIn(app: ReturnType<typeof createApp>): Promise<SignedIn> {
+/** Creates an account and signs it in through the real forms. An admin unless a role is given; limited to some hosts when they are given. */
+export async function signIn(app: ReturnType<typeof createApp>, options: { role?: Role; hosts?: number[] } = {}): Promise<SignedIn> {
 	const username = `user${++counter}x${Math.floor(Math.random() * 1e6)}`;
 	const password = "correct horse battery staple";
 	const secret = generateTOTPSecret();
-	await createUser({ username, passwordHash: await hashPassword(password), totpSecret: secret, role: "admin" });
+	const role = options.role ?? "admin";
+	const user = await createUser({ username, passwordHash: await hashPassword(password), totpSecret: secret, role });
+	if (options.hosts) await setAccess(user.id, role, false, options.hosts);
 	markSetupDone();
 	const login = await post(app, "/login", { username, password, next: "/" });
 	if (login.status !== 303) throw new Error(`Login failed with ${login.status}`);
@@ -61,5 +64,5 @@ export async function signIn(app: ReturnType<typeof createApp>): Promise<SignedI
 	const code = await generateTOTP(secret);
 	const done = await post(app, "/login/2fa", { code, _csrf: csrf, next: "/" }, cookie);
 	if (done.status !== 303) throw new Error(`2FA failed with ${done.status}`);
-	return { cookie, csrf, username, password, secret, code };
+	return { id: user.id, cookie, csrf, username, password, secret, code };
 }

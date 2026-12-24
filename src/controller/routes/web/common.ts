@@ -9,6 +9,7 @@ import { setFlash, takeFlash } from "../../lib/flash.ts";
 import type { Flash, TreeHost } from "../../ssr/layout.ts";
 import { groupByProject, type HostView } from "../../ssr/pages/hosts.ts";
 import type { AppContext } from "../../types.ts";
+import { visible } from "../../permissions.ts";
 
 let usersExist = false;
 
@@ -42,9 +43,10 @@ export function popFlash<T = Flash>(auth: Auth): T | null {
 	return takeFlash<T>(hashToken(auth.token));
 }
 
+/** Only plain digits, like 12: Number() alone would also read 0x0c, 12.0 and 1.2e1, which the permission check does not. */
 export function intParam(value: string | undefined): number {
-	const n = Number(value);
-	if (!Number.isSafeInteger(n) || n <= 0) throw notFound("This page does not exist.");
+	const n = /^[1-9]\d{0,15}$/.test(value ?? "") ? Number(value) : NaN;
+	if (!Number.isSafeInteger(n)) throw notFound("This page does not exist.");
 	return n;
 }
 
@@ -61,7 +63,7 @@ export function hostView(hub: Hub, host: Host): HostView {
 }
 
 export async function treeHosts(hub: Hub, hosts?: Host[]): Promise<TreeHost[]> {
-	const list = hosts ?? (await listHosts());
+	const list = visible(hosts ?? (await listHosts()), (h) => h.id);
 	const stacks = await stackIndex();
 	return list.map((host) => {
 		const snapshot = hub.snapshot(host.id);

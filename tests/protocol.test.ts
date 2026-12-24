@@ -20,7 +20,8 @@ test("controller messages", () => {
 test("browser messages are bounded", () => {
 	expect(parseBrowserMessage('{"type":"watch","topics":["hosts","host:1"]}')).not.toBeNull();
 	expect(parseBrowserMessage('{"type":"auth","csrf":"abcdefghijklmnopqrstuvwxyz012345"}')).not.toBeNull();
-	expect(parseBrowserMessage(JSON.stringify({ type: "watch", topics: Array(51).fill("hosts") }))).toBeNull();
+	expect(parseBrowserMessage(JSON.stringify({ type: "watch", topics: Array(501).fill("hosts") }))).toBeNull();
+	expect(parseBrowserMessage(JSON.stringify({ type: "watch", topics: Array(500).fill("hosts") }))).not.toBeNull();
 	expect(parseBrowserMessage('{"type":"logs.open","host":"1","container":"x","tail":5}')).toBeNull();
 	const window = { type: "logs.window", host: 1, container: "x", since: 1_700_000_000, until: 1_700_000_300, limit: 500 };
 	expect(parseBrowserMessage(JSON.stringify(window))).toEqual(window as never);

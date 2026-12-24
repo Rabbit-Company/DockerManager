@@ -268,3 +268,11 @@ export function serviceNames(source: string): string[] {
 		return name !== null ? [name] : [];
 	});
 }
+
+/** The .env file with every value hidden and keys, comments and layout kept, for accounts that may only look. */
+export function maskEnv(source: string): string {
+	return source
+		.split("\n")
+		.map((line) => line.replace(/^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=)(.*\S.*)$/, (_all, key: string) => `${key}********`))
+		.join("\n");
+}

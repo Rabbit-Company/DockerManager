@@ -2993,3 +2993,24 @@ pre.nft-rules {
 		grid-template-columns: minmax(0, 1fr);
 	}
 }
+
+/* Links and forms the signed in account may not use: links go, forms stay readable without their buttons. */
+a[data-denied],
+form[data-denied] :is(button, input[type="submit"]),
+form[data-denied]:not(:has(:is(input:not([type="hidden"]), select, textarea))) {
+	display: none !important;
+}
+
+/* Choices with long descriptions read better one under the other. */
+.kinds-stacked {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+/* The hosts to choose from, under the All hosts and Only these hosts choices. */
+.host-picks {
+	grid-column: 1 / -1;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 20px;
+	padding: 2px 2px 0;
+}

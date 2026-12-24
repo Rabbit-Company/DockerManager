@@ -1,5 +1,5 @@
 import type { Web } from "@rabbit-company/web";
-import { checkCompose, checkStackName, COMPOSE_TEMPLATE, hasErrors, parseEnv, serviceNames } from "../../../shared/compose.ts";
+import { checkCompose, checkStackName, COMPOSE_TEMPLATE, hasErrors, maskEnv, parseEnv, serviceNames } from "../../../shared/compose.ts";
 import { canRunScheduled, SCHEDULED_RUNS_SINCE } from "../../../shared/version.ts";
 import { deleteSchedule, getSchedule, MAX_TIMEOUT_MINUTES, saveSchedule, type RunSchedule } from "../../db/schedules.ts";
 import { checkSchedule, nextRun } from "../../lib/schedule.ts";
@@ -51,6 +51,7 @@ import type { AppContext, AppState } from "../../types.ts";
 import { randomToken } from "../../lib/crypto.ts";
 import { STYLE_NONCE_HEADER } from "../../security.ts";
 import { flash, hostView, intParam, popFlash, requireAuth, treeHosts } from "./common.ts";
+import { seesHost } from "../../permissions.ts";
 
 const MAX_ENV = 64 * 1024;
 
@@ -264,7 +265,7 @@ export function stackRoutes(app: Web<AppState>, hub: Hub, deployments: Deploymen
 		const auth = await requireAuth(ctx);
 		if (auth instanceof Response) return auth;
 		const stack = await getStack(intParam(ctx.params.sid));
-		if (!stack) throw notFound("This stack does not exist.");
+		if (!stack || !seesHost(stack.hostId)) throw notFound("This stack does not exist.");
 		return redirect(`/hosts/${stack.hostId}/stacks/${stack.id}`);
 	});
 
@@ -293,7 +294,7 @@ export function stackRoutes(app: Web<AppState>, hub: Hub, deployments: Deploymen
 				isNew: false,
 				name: stack.name,
 				compose: version.compose,
-				env: version.env,
+				env: auth.user.role === "viewer" ? maskEnv(version.env) : version.env,
 				message: "",
 				issues: checkCompose(version.compose),
 			});

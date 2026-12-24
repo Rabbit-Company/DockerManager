@@ -80,8 +80,9 @@ export function accountRoutes(app: Web<AppState>): void {
 		const username = field(form, "username").trim().toLowerCase();
 		const password = field(form, "password");
 		const login = await findLogin(username);
-		if (!login) await burnPasswordCheck(password);
-		if (!login || !(await verifyPassword(password, login.passwordHash))) {
+		const usable = login !== null && !login.user.disabled && !login.user.pending;
+		if (!usable) await burnPasswordCheck(password);
+		if (!usable || !(await verifyPassword(password, login.passwordHash))) {
 			await audit({ userId: login?.user.id ?? null, action: "login.password", target: username.slice(0, 64), ok: false, ip: clientIp(ctx) });
 			return page(loginPage({ next, username, flash: { kind: "error", text: "That username and password do not match." } }), 401);
 		}

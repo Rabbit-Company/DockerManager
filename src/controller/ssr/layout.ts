@@ -5,6 +5,7 @@ import { firingCount } from "../alerts/state.ts";
 import { newerRelease } from "../release.ts";
 import { html, type SafeHtml } from "./html.ts";
 import { localTimeZone } from "../../shared/output-time.ts";
+import { markDenied, seesAlert } from "../permissions.ts";
 
 export interface Flash {
 	kind: "ok" | "error";
@@ -26,7 +27,7 @@ export interface TreeHost {
 	projects: { name: string; stackId: number | null; containers: { id: string; name: string; state: string }[] }[];
 }
 
-export type Section = "alerts" | "updates" | "backups" | "ups" | "audit" | "settings";
+export type Section = "alerts" | "updates" | "backups" | "ups" | "audit" | "settings" | "accounts";
 
 export interface ShellOptions {
 	title: string;
@@ -154,7 +155,7 @@ function icon(path: string): SafeHtml {
 	</svg>`;
 }
 
-const SECTIONS: [Exclude<Section, "settings">, string, string][] = [
+const SECTIONS: [Exclude<Section, "settings" | "accounts">, string, string][] = [
 	["alerts", "/alerts", "Alerts"],
 	["updates", "/updates", "Updates"],
 	["backups", "/backups", "Backups"],
@@ -166,7 +167,7 @@ const ROLE_LABEL = { admin: "Administrator", operator: "Operator", viewer: "View
 
 function header(options: ShellOptions): SafeHtml {
 	const { auth } = options;
-	const firing = firingCount();
+	const firing = firingCount(seesAlert);
 	const count = (cls: string) => (firing > 0 ? html`<span class="${cls}" aria-label="${firing} alerts firing">${firing}</span>` : "");
 	return html`<header class="top">
 		<button class="nav-button" type="button" aria-controls="sidebar" aria-expanded="false" data-nav-toggle>
@@ -202,6 +203,7 @@ function header(options: ShellOptions): SafeHtml {
 						<span class="muted small">${ROLE_LABEL[auth.user.role]}</span>
 					</div>
 					<a class="menu-item" href="/settings" ${options.section === "settings" ? html`aria-current="page"` : ""}>Settings</a>
+					<a class="menu-item" href="/accounts" ${options.section === "accounts" ? html`aria-current="page"` : ""}>Accounts</a>
 					<form method="post" action="/logout">
 						<input type="hidden" name="_csrf" value="${auth.session.csrf}" />
 						<button class="menu-item" type="submit">Sign out</button>
@@ -230,31 +232,33 @@ function footRelease(): SafeHtml {
 }
 
 export function shell(options: ShellOptions, content: SafeHtml): string {
-	return `<!doctype html>${html`<html lang="en" ${themeAttr(options.auth)}>
-		<head>
-			${head(options.title, options.editor, options.nonce, options.console, options.auth)}
-		</head>
-		<body data-watch="${[...new Set([...(options.watch ?? []), "alerts"])].join(" ")}" data-socket-csrf="${options.auth.session.csrf}">
-			${header(options)}
-			<div class="frame">
-				<aside id="sidebar" class="sidebar">
-					${treeNav(options.tree, options.hostId, options.containerId, options.hostId === undefined && (options.crumbs ?? []).length === 0)}
-				</aside>
-				<main class="main">
-					<div class="page-head">
-						<div>
-							${crumbs(options.crumbs ?? [])}
-							<h1>${options.title}</h1>
+	return markDenied(
+		`<!doctype html>${html`<html lang="en" ${themeAttr(options.auth)}>
+			<head>
+				${head(options.title, options.editor, options.nonce, options.console, options.auth)}
+			</head>
+			<body data-watch="${[...new Set([...(options.watch ?? []), "alerts"])].join(" ")}" data-socket-csrf="${options.auth.session.csrf}">
+				${header(options)}
+				<div class="frame">
+					<aside id="sidebar" class="sidebar">
+						${treeNav(options.tree, options.hostId, options.containerId, options.hostId === undefined && (options.crumbs ?? []).length === 0)}
+					</aside>
+					<main class="main">
+						<div class="page-head">
+							<div>
+								${crumbs(options.crumbs ?? [])}
+								<h1>${options.title}</h1>
+							</div>
+							${options.actions ? html`<div class="page-actions">${options.actions}</div>` : ""}
 						</div>
-						${options.actions ? html`<div class="page-actions">${options.actions}</div>` : ""}
-					</div>
-					${content}
-				</main>
-			</div>
-			<div class="toast-stack" data-toasts>${flashBox(options.flash)}</div>
-			<footer class="foot">${APP_NAME} ${VERSION}${footRelease()}</footer>
-		</body>
-	</html>`}`;
+						${content}
+					</main>
+				</div>
+				<div class="toast-stack" data-toasts>${flashBox(options.flash)}</div>
+				<footer class="foot">${APP_NAME} ${VERSION}${footRelease()}</footer>
+			</body>
+		</html>`}`,
+	);
 }
 
 /** Pages without the host tree: setup, sign in and errors. */

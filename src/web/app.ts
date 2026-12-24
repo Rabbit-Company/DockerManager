@@ -457,6 +457,7 @@ function menus(): void {
 }
 
 function main(): void {
+	watchDenied();
 	toasts();
 	copyButtons();
 	navToggle();
@@ -483,6 +484,32 @@ function main(): void {
 	});
 	logs(live);
 	live.start();
+}
+
+/** Fields of forms the account may not send stay readable but cannot be changed. */
+function lockDenied(): void {
+	for (const form of document.querySelectorAll<HTMLFormElement>("form[data-denied]")) {
+		for (const control of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input, select, textarea")) {
+			if (control instanceof HTMLTextAreaElement && control.dataset.editor) continue;
+			if (!control.disabled) control.disabled = true;
+		}
+	}
+}
+
+/** Also locks fields that scripts add later, such as the rows of the firewall rule editor. */
+function watchDenied(): void {
+	lockDenied();
+	// Sign in and error pages have no forms to lock, now or after a live refresh.
+	if (document.body.classList.contains("bare")) return;
+	let queued = false;
+	new MutationObserver(() => {
+		if (queued) return;
+		queued = true;
+		queueMicrotask(() => {
+			queued = false;
+			lockDenied();
+		});
+	}).observe(document.body, { childList: true, subtree: true });
 }
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", main);

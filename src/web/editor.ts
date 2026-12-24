@@ -6,6 +6,7 @@ import { EditorState, type Extension } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { checkCompose, parseEnv } from "../shared/compose.ts";
+import { envLanguage } from "./env-language.ts";
 
 const highlight = HighlightStyle.define([
 	{ tag: [tags.propertyName, tags.definition(tags.propertyName)], class: "tok-key" },
@@ -13,7 +14,8 @@ const highlight = HighlightStyle.define([
 	{ tag: [tags.number, tags.bool, tags.null], class: "tok-literal" },
 	{ tag: [tags.comment, tags.lineComment], class: "tok-comment" },
 	{ tag: [tags.punctuation, tags.separator, tags.squareBracket, tags.brace], class: "tok-punct" },
-	{ tag: [tags.labelName, tags.meta, tags.typeName], class: "tok-meta" },
+	{ tag: [tags.labelName, tags.meta, tags.typeName, tags.special(tags.variableName)], class: "tok-meta" },
+	{ tag: tags.keyword, class: "tok-punct" },
 ]);
 
 /** Colours come from the stylesheet, so the editor follows the light and dark theme like the rest of the page. */
@@ -68,7 +70,7 @@ const envLint = linter((view) => {
 	});
 });
 
-function mount(textarea: HTMLTextAreaElement, kind: "yaml" | "env", onChange: () => void): EditorView {
+function mount(textarea: HTMLTextAreaElement, kind: "yaml" | "env", onChange: () => void, readOnly: boolean): EditorView {
 	const status = textarea.closest(".panel")?.querySelector<HTMLElement>("[data-editor-status]") ?? null;
 	const extensions: Extension[] = [
 		lineNumbers(),
@@ -88,8 +90,9 @@ function mount(textarea: HTMLTextAreaElement, kind: "yaml" | "env", onChange: ()
 			if (u.docChanged) onChange();
 		}),
 	];
+	if (readOnly) extensions.push(EditorState.readOnly.of(true));
 	if (kind === "yaml") extensions.push(yaml(), foldGutter(), lintGutter(), composeLint(status));
-	else extensions.push(envLint);
+	else extensions.push(envLanguage, lintGutter(), envLint);
 	const view = new EditorView({ doc: textarea.value, extensions });
 	view.dom.classList.add(kind === "yaml" ? "editor-yaml" : "editor-env");
 	textarea.hidden = true;
@@ -103,8 +106,11 @@ function main(): void {
 	let dirty = false;
 	let submitting = false;
 	const views: [HTMLTextAreaElement, EditorView][] = [];
+	/** Accounts that can only look get the files to read, not to change. */
+	const readOnly = form.hasAttribute("data-denied");
 	for (const textarea of form.querySelectorAll<HTMLTextAreaElement>("textarea[data-editor]")) {
-		views.push([textarea, mount(textarea, textarea.dataset.editor === "env" ? "env" : "yaml", () => (dirty = true))]);
+		const kind = textarea.dataset.editor === "env" ? "env" : "yaml";
+		views.push([textarea, mount(textarea, kind, () => (dirty = true), readOnly || textarea.readOnly)]);
 	}
 	form.querySelector<HTMLElement>("[data-issues]")?.setAttribute("hidden", "");
 	form.addEventListener("submit", () => {

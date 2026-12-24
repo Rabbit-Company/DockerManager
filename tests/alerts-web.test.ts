@@ -46,9 +46,9 @@ test("channels are added, tested and removed through the forms, and rules are sa
 	expect(settings.get("host_offline")!.enabled).toBe(false);
 	expect(settings.get("disk_full")!.threshold).toBe(90);
 
-	setFiring(3);
+	setFiring([1, 1, null]);
 	expect(await (await get(app, "/", user.cookie)).text()).toContain('aria-label="3 alerts firing"');
-	setFiring(0);
+	setFiring([]);
 
 	await post(app, `/alerts/channels/${id}/delete`, { _csrf: user.csrf }, user.cookie);
 	expect(await getChannel(id)).toBeNull();

@@ -88,13 +88,13 @@ Agents connect out to the controller, so hosts behind NAT work and no agent port
 **Security**
 
 - Mandatory authenticator codes, a guarded first run setup and an audit log of every action
+- Accounts for other people with three roles (admin, operator, viewer), limited to all hosts or only some, set up through a one time invite link
 - Change your password or move to a new authenticator app, and sign out other browsers
 - Agents connect out to the controller, so no port is opened on the hosts
 - Secrets and .env files encrypted at rest
 
 ## Roadmap
 
-- Roles for operators and read only viewers
 - Transfers of stacks with bind mounted folders
 
 ## Requirements
@@ -175,7 +175,7 @@ Back up `/var/lib/rabbithop`, or the `data` volume with Docker, before you updat
 
 The controller asks GitHub for the latest release every `UPDATE_CHECK_HOURS`. When a newer one is out, the Updates page shows it with the release notes and the command for how this controller was installed, the footer of every page says so, and the "RabbitHop update available" alert fires once. It never installs anything on its own. Set `CONTROLLER_UPDATE_CHECK=false` to turn the check off.
 
-- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v1.2.0` to pick a release.
+- **Installed with the script:** run the install command again. It installs the latest release and keeps your settings. Add `VERSION=v1.3.0` to pick a release.
 - **With Docker:** `git pull`, then `docker compose up -d --build`. The `data` volume is kept.
 - **From source:** `git pull`, `bun install`, then restart it.
 
@@ -458,7 +458,7 @@ Channel settings are stored encrypted. The header shows how many alerts fire, on
 The SSH section of the Firewall tab decides who may open SSH connections to the host:
 
 - **Who can connect:** Anyone, or only the addresses and networks you list (IPv4 and IPv6). **Add local networks** fills in the private ranges, and **Add where I am logged in from** adds the addresses of the SSH sessions open right now.
-- **New connections from one address:** no limit, or at most 5 to 60 a minute. A connection over the limit is dropped, which slows down password guessing. Ansible and scripts that open many connections may need a higher limit.
+- **New connections from one address:** no limit, or at most 5 to 60 a minute. A connection over the limit is dropped, which stops scanners and scripts that open connections fast. It counts connections, not passwords: within one connection sshd still allows its own number of tries (`MaxAuthTries`, 6 by default), so slow guessing by hand is not stopped, and key-only login is what really ends password guessing. Ansible and scripts that open many connections may need a higher limit.
 - **SSH port:** 22 unless sshd listens elsewhere. 0 turns the section off and leaves SSH to the rules.
 
 These rules come before all others. With a list, rules for the SSH port do nothing, and the page says so. Without a list, blocking other traffic to the host still keeps SSH open, as before. Only new connections are judged: sessions that are open stay connected when you apply, also when their address is no longer allowed, and the page warns when someone is logged in from an address that could not log in again. If you cut yourself off anyway, RabbitHop still reaches the host, because the agent connects out to the controller and does not need SSH: change the settings on the page and apply them again. Limiting SSH needs the agent of 1.2.0 or newer.
@@ -510,11 +510,32 @@ Below the display settings:
 
 Password and authenticator changes allow 10 attempts per 10 minutes, and every change is in the audit log.
 
+## Accounts
+
+Admins open **Accounts** from the menu under their name. **New account** asks for a username, a role and the hosts the account sees, and gives a link to send to the new person. The link works once, for 24 hours. With it they choose their own password and connect their authenticator app, so nobody else ever knows them.
+
+| Role     | Can                                                                                                                                                                                 |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Viewer   | Look at hosts, containers, stacks, logs, metrics, backups, updates and alerts. Values in .env files are hidden.                                                                     |
+| Operator | Also start, stop, restart and remove containers, open container shells, create, edit, deploy and remove stacks, run, restore, verify and transfer backups, and apply image updates. |
+| Admin    | Everything else: adding and removing hosts, the firewall, disks and RAID, shares, UPS, OS updates and reboots, alerts, backup destinations, registries, the audit log and accounts. |
+
+- **Hosts**: an account sees all hosts, including ones added later, or only the hosts ticked for it. Other hosts are hidden everywhere: in the tree, the overview, Backups, Updates and Alerts, and their pages answer as if they did not exist. Pages about every host at once, such as UPS, are hidden as well. Admins always see every host.
+- **Reset**: for a lost phone or a forgotten password, **Reset and make a link** clears both, signs the person out everywhere and gives a new link to set them again.
+- **Turn off**: stops an account from signing in and signs it out, but keeps it for later.
+- **Delete**: removes the account. The audit log keeps what it did.
+
+Give Operator only to people you would trust with root on those hosts: a stack can run privileged containers and mount any folder of the host.
+
+You cannot change your own role, turn off or delete your own account, so there is always an admin left. A change of role or hosts applies to open pages within seconds. Every account change is in the audit log.
+
 ## Security
 
 The agent talks to the Docker socket, which is equal to root on that host. Whoever controls the controller controls every host, so:
 
 - Every account needs a password and an authenticator code. A code can be used once.
+- Every request is checked against the account's role and hosts before it reaches the page. A new page is closed to viewers unless it is opened on purpose, and a test fails when a page has no level set.
+- Invite and reset links are stored only as digests, work once and expire after 24 hours.
 - Changing the password signs out every other session, and other sessions can be signed out from Settings at any time.
 - The first run page is guarded by a setup token, so nobody else on the network can create the first account.
 - Agent secrets, join tokens and session tokens are stored only as digests.

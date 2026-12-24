@@ -11,7 +11,7 @@ import { listHosts, saveFacts, touchHost } from "./db/hosts.ts";
 import { connect, disconnect } from "./db/index.ts";
 import { migrate } from "./db/migrate.ts";
 import { MetricsStore } from "./db/metrics.ts";
-import { deleteExpiredSessions } from "./db/users.ts";
+import { deleteExpiredInvites, deleteExpiredSessions } from "./db/users.ts";
 import { Deployments } from "./deployments.ts";
 import { interruptRunningDeploys } from "./db/stacks.ts";
 import { Hub } from "./hub.ts";
@@ -19,6 +19,7 @@ import { ApiError } from "./lib/errors.ts";
 import { logger } from "./lib/logger.ts";
 import { agentRoutes } from "./routes/api/agent.ts";
 import { accountRoutes, setupToken } from "./routes/web/account.ts";
+import { accountsRoutes } from "./routes/web/accounts.ts";
 import { needsSetup } from "./routes/web/common.ts";
 import { hostRoutes } from "./routes/web/hosts.ts";
 import { stackRoutes } from "./routes/web/stacks.ts";
@@ -40,7 +41,7 @@ import { upsRoutes } from "./routes/web/ups.ts";
 import { fileRoutes } from "./routes/web/files.ts";
 import { ShareOperations } from "./shares.ts";
 import { firewallRoutes } from "./routes/web/firewall.ts";
-import { countFiring, pruneAlerts } from "./db/alerts.ts";
+import { firingAlerts, pruneAlerts } from "./db/alerts.ts";
 import { listAllStacks } from "./db/stacks.ts";
 import { backupRoutes } from "./routes/web/backups.ts";
 import { interruptRunningBackups } from "./db/backups.ts";
@@ -55,6 +56,7 @@ import { SelfTests, sendSpindownOnHello } from "./self-tests.ts";
 import { UpsWatcher } from "./ups.ts";
 import { ReleaseCheck } from "./release.ts";
 import { displayScope } from "./display.ts";
+import { permissions } from "./permissions.ts";
 import { loadFilesystemSettings } from "./db/filesystems.ts";
 import { REFRESH_MS, refreshTrends } from "./forecasts.ts";
 import { settingsRoutes } from "./routes/web/settings.ts";
@@ -164,7 +166,12 @@ export function createApp(
 	app.use(ipExtract(config.server.trustProxy));
 	app.use(securityHeaders());
 	app.use(
-		loggerMiddleware<AppState>({ logger, preset: "standard", includeRemoteAddress: true, excludePaths: ["/health", /^\/assets\//, "/ws", "/api/agent/ws"] }),
+		loggerMiddleware<AppState>({
+			logger,
+			preset: "standard",
+			includeRemoteAddress: true,
+			excludePaths: ["/health", /^\/assets\//, "/ws", "/api/agent/ws", /^\/invite\//],
+		}),
 	);
 	app.use(async (ctx, next) => {
 		try {
@@ -175,6 +182,7 @@ export function createApp(
 		}
 	});
 	app.use(sameOrigin());
+	app.use(permissions());
 	/** File uploads stream through to the agent piece by piece and have their own limit. */
 	const isUpload = (ctx: { req: Request }) => /^\/hosts\/\d+\/shares\/\d+\/files\/upload$/.test(new URL(ctx.req.url).pathname);
 	app.use(bodyLimit<AppState>({ maxSize: "64kb", skip: (ctx) => ctx.req.method === "GET" || ctx.req.method === "HEAD" || isUpload(ctx) }));
@@ -192,6 +200,9 @@ export function createApp(
 	app.use("/settings/password", posts(600_000, 10));
 	app.use("/settings/authenticator", posts(600_000, 10));
 	app.use("/api/agent/enroll", posts(600_000, 30));
+	/** An invite link is long and random; the limit keeps a shared link from being hammered with codes. */
+	const invitePosts = posts(600_000, 20);
+	app.use((ctx, next) => (/^\/invite\//.test(new URL(ctx.req.url).pathname) ? invitePosts(ctx, next) : next()));
 	/** Disk changes take an authenticator code, so guessing is slowed down like at sign in. */
 	const diskPosts = posts(600_000, 20);
 	app.use((ctx, next) => (/^\/hosts\/\d+\/disks\//.test(new URL(ctx.req.url).pathname) ? diskPosts(ctx, next) : next()));
@@ -216,6 +227,7 @@ export function createApp(
 
 	agentRoutes(app, hub);
 	accountRoutes(app);
+	accountsRoutes(app, hub);
 	settingsRoutes(app, hub);
 	stackRoutes(app, hub, deployments, updates, backups, scheduledRuns);
 	backupRoutes(app, hub, backups);
@@ -258,7 +270,7 @@ if (import.meta.main) {
 	const backups = new Backups(hub, deployments);
 	const alerting = new Alerting(hub, config.server.domain);
 	const scheduledRuns = new ScheduledRuns(hub, deployments);
-	setFiring(await countFiring());
+	setFiring((await firingAlerts()).map((a) => a.hostId));
 	const upsWatcher = new UpsWatcher(hub);
 	const shareBackups = new ShareBackups(hub);
 	const app = createApp(hub, deployments, updates, backups, alerting, undefined, undefined, scheduledRuns, undefined, undefined, upsWatcher, shareBackups);
@@ -292,6 +304,7 @@ if (import.meta.main) {
 		setInterval(refreshForecasts, REFRESH_MS),
 		setInterval(checkRelease, Math.max(1, config.updates.checkHours) * 3_600_000),
 		setInterval(() => void deleteExpiredSessions().catch(failed("Session cleanup")), 3_600_000),
+		setInterval(() => void deleteExpiredInvites().catch(failed("Invite cleanup")), 3_600_000),
 		setInterval(() => void store.flush().catch(failed("Writing metrics")), 2000),
 		setInterval(() => void store.rollup().catch(failed("Metrics rollup")), 60_000),
 		setInterval(() => void store.prune().catch(failed("Metrics cleanup")), 3_600_000),

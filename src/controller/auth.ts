@@ -22,7 +22,8 @@ export async function sessionFromRequest(req: Request): Promise<Auth | null> {
 	if (!token) return null;
 	const session = await findSession(token);
 	const user = session ? await getUser(session.userId) : null;
-	return session && user ? { user, session, token } : null;
+	if (!session || !user || user.disabled || user.pending) return null;
+	return { user, session, token };
 }
 
 /** Null for visitors and for sessions still waiting on the 2FA code, unless allowMfaPending is set. */

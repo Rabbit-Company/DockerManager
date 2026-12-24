@@ -23,6 +23,7 @@ import { shell, type Crumb, type Flash } from "../../ssr/layout.ts";
 import { alertsPage, channelForm, channelPage } from "../../ssr/pages/alerts.ts";
 import type { AppState } from "../../types.ts";
 import { flash, intParam, popFlash, requireAuth, treeHosts } from "./common.ts";
+import { seesAlert } from "../../permissions.ts";
 
 const ALERTS: Crumb = { label: "Alerts", href: "/alerts" };
 
@@ -36,8 +37,8 @@ export function alertRoutes(app: Web<AppState>, hub: Hub, alerting: Alerting): v
 		const auth = await requireAuth(ctx);
 		if (auth instanceof Response) return auth;
 		const content = alertsPage({
-			firing: await firingAlerts(),
-			recent: await recentAlerts(),
+			firing: (await firingAlerts()).filter((a) => seesAlert(a.hostId)),
+			recent: (await recentAlerts()).filter((a) => seesAlert(a.hostId)),
 			channels: await listChannels(),
 			settings: await ruleSettings(),
 			csrf: auth.session.csrf,

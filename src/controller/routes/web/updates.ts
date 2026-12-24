@@ -18,6 +18,7 @@ import type { Updates } from "../../updates.ts";
 import { installKind, newerRelease } from "../../release.ts";
 import { VERSION } from "../../../shared/version.ts";
 import { flash, intParam, popFlash, requireAuth, treeHosts } from "./common.ts";
+import { visible } from "../../permissions.ts";
 
 const REGISTRY = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/;
 
@@ -103,7 +104,7 @@ export function updateRoutes(app: Web<AppState>, hub: Hub, updates: Updates): vo
 	app.get("/updates", async (ctx) => {
 		const auth = await requireAuth(ctx);
 		if (auth instanceof Response) return auth;
-		const hostList = await listHosts();
+		const hostList = visible(await listHosts(), (h) => h.id);
 		const hosts = new Map(hostList.map((h) => [h.id, h.name]));
 		const system: SystemRow[] = [];
 		for (const host of hostList) {
@@ -112,7 +113,7 @@ export function updateRoutes(app: Web<AppState>, hub: Hub, updates: Updates): vo
 		}
 		const rows: UpdateRow[] = [];
 		const errors: UpdateRow[] = [];
-		for (const stack of await listAllStacks()) {
+		for (const stack of visible(await listAllStacks(), (s) => s.hostId)) {
 			for (const update of await updates.forStack(stack)) {
 				const row = { hostId: stack.hostId, hostName: hosts.get(stack.hostId) ?? "", stack, update };
 				if (hasUpdate(update)) rows.push(row);

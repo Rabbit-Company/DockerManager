@@ -18,6 +18,14 @@ export function ago(isoOrMs: string | number | null, now = Date.now()): string {
 	return new Date(then).toISOString().slice(0, 10);
 }
 
+/** How far ahead a time is, like "in 23 h", for things that expire. */
+export function inTime(iso: string, now = Date.now()): string {
+	const minutes = Math.round((new Date(iso).getTime() - now) / 60_000);
+	if (minutes <= 0) return "now";
+	if (minutes < 60) return `in ${minutes} min`;
+	return `in ${Math.round(minutes / 60)} h`;
+}
+
 /** Like 2026-11-16 14:43:20 in the viewer's time zone and clock from Settings, or the controller's zone (TZ) by default. */
 export function dateTime(iso: string | number | null, seconds = true): string {
 	if (iso === null) return "";
